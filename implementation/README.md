@@ -180,26 +180,29 @@ Never assume either path exists.
 
 ## Roadmap
 
-1. **Milestone 1: x86-64 UEFI boot.**
+Milestones 0–6 are complete for the scope recorded in [the milestone audit](milestone-audit.md). “Complete” denotes delivery and QEMU verification of each milestone's core objective; it does not imply physical-machine coverage or completion of deferred features listed below.
+
+0. **Milestone 0: repository foundation — complete.** Pinned toolchains, workspace, linker/target configuration, Windows scripts and size reporting are documented and available.
+1. **Milestone 1: x86-64 UEFI boot — complete.**
    - Own Rust UEFI loader boots the x86-64 kernel in QEMU (OVMF).
-   - Prints diagnostics and the memory map over serial, then halts predictably.
-2. **Milestone 2: Legacy BIOS loader.**
+   - Prints diagnostics and the memory map over serial, then enters the kernel idle loop predictably.
+2. **Milestone 2: Legacy BIOS loader — complete.**
    - Boots the same x86-64 kernel through the same handoff structure, in QEMU with SeaBIOS at `-m 32M`.
    - Includes `CPUID`-based kernel selection.
    - This checks boot viability at 32 MiB; it does not by itself verify the resident memory budget.
-3. **Milestone 3: i686 kernel.**
+3. **Milestone 3: i686 kernel — complete.**
    - The BIOS loader boots `KERNEL32.ELF` on 32-bit-only CPUs.
    - This brings 2001–~2010 32-bit machines into range.
    - Requires nightly Rust (`build-std`) for the custom target.
-4. **Milestone 4: Graphical console (initial bring-up complete).**
+4. **Milestone 4: Initial framebuffer console — complete.**
    - UEFI GOP and BIOS VBE select a supported direct framebuffer mode.
    - The kernel validates framebuffer bounds and prints to a scrolling text console using an embedded 8x16 bitmap font.
    - Diagnostics remain available over serial.
-5. **Milestone 5: Hybrid boot image (raw disk bring-up complete).**
+5. **Milestone 5: Hybrid BIOS/UEFI disk image — complete.**
    - One MBR raw disk image under 16 MiB boots through either legacy BIOS or UEFI from a disk or USB device.
    - BIOS boot code and fixed-LBA kernels remain below the EFI System Partition; UEFI uses a FAT16 MBR EFI partition and the standard `EFI/BOOT/BOOTX64.EFI` fallback path.
    - Optical El Torito ISO boot is a separate future format.
-6. **Milestone 6: Handoff memory accounting.**
+6. **Milestone 6: Handoff memory accounting — complete.**
    - Report the page-rounded kernel image, kernel stack, active page tables,
      boot-info page, memory-map backing allocation, and loader-reclaimable map
      ranges at kernel entry.
@@ -312,10 +315,15 @@ AUNIVRA: KEYBOARD_READY
 AUNIVRA: KEYBOARD_UNAVAILABLE
 AUNIVRA: KEYBOARD_CONTROLLER_LOST
 AUNIVRA: KEYBOARD_DATA_ERROR
+AUNIVRA: KEYBOARD_QUEUE_OVERFLOW
+AUNIVRA: MOUSE_READY
+AUNIVRA: MOUSE_UNAVAILABLE
+AUNIVRA: MOUSE_DATA_ERROR
+AUNIVRA: MOUSE_QUEUE_OVERFLOW
+AUNIVRA: POINTER dx=-7 dy=-4 buttons=1
 AUNIVRA: TIMER_TICK
 AUNIVRA: TIMER_ALIVE
 AUNIVRA: IDLE
-AUNIVRA: HALT
 AUNIVRA: PANIC msg="<message>" at <file>:<line>
 AUNIVRA: LOADER_ERROR code=<name> detail="<text>"
 ```
@@ -323,7 +331,7 @@ AUNIVRA: LOADER_ERROR code=<name> detail="<text>"
 ### Acceptance checks
 
 - Build from a clean checkout and boot in QEMU.
-- Serial output contains `AUNIVRA: KERNEL_ENTRY` and the memory map.
+- Serial output contains `AUNIVRA: KERNEL_ENTRY`, the memory map, and the expected idle or timer state. The kernel's idle loop uses `hlt`; there is no `HALT` success marker.
 - A deliberate kernel panic, built with a `test-panic` Cargo feature, prints `AUNIVRA: PANIC` and exits QEMU with the panic exit code.
 - Every invalid kernel case above prints `AUNIVRA: LOADER_ERROR` with its own error code.
 - Size budgets are met and recorded.
@@ -467,7 +475,7 @@ Define a project-specific, versioned entry ABI rather than relying on an implici
 
 #### Milestone 1 acceptance
 
-- Clean-checkout build and OVMF boot succeeds in QEMU; serial contains loader start, kernel entry, map summary, and halt markers.
+- Clean-checkout build and OVMF boot succeeds in QEMU; serial contains loader start, kernel entry, map summary, and the expected idle/timer state.
 - Test-panic build emits the panic marker and produces the defined `isa-debug-exit` result.
 - Each malformed/missing ELF fixture yields its own error code before `ExitBootServices`.
 - Record loader/kernel sizes, peak boot allocations, and QEMU RAM/firmware configuration with the result.
@@ -476,8 +484,8 @@ Define a project-specific, versioned entry ABI rather than relying on an implici
 
 - The UEFI loader and high-half x86-64 kernel boot in QEMU/OVMF with 128 MiB configured RAM and TCG acceleration.
 - The loader builds four-level page tables, maps kernel text/rodata/data according to ELF permissions, and enables NX when CPUID reports support.
-- A 32 KiB kernel stack is mapped above an unmapped guard page. A temporary low 4 GiB identity aperture supports post-exit loader bookkeeping; kernel image and stack pages are excluded from its identity aliases. The kernel reads boot info and removes the low PML4 mapping before halting.
-- Boot info contains a normalized/coalesced UEFI memory map. Low 1 MiB is reserved; kernel image, stack, and boot metadata receive Aunivra types. QEMU output includes `MMAP_TOTAL`, `IDENTITY_MAP_REMOVED`, and `HALT`.
+- A 32 KiB kernel stack is mapped above an unmapped guard page. A temporary low 4 GiB identity aperture supports post-exit loader bookkeeping; kernel image and stack pages are excluded from its identity aliases. The kernel reads boot info and removes the low PML4 mapping before entering its idle loop.
+- Boot info contains a normalized/coalesced UEFI memory map. Low 1 MiB is reserved; kernel image, stack, and boot metadata receive Aunivra types. QEMU output includes `MMAP_TOTAL`, `IDENTITY_MAP_REMOVED`, and the kernel idle/timer state.
 - A test-panic build emits `AUNIVRA: PANIC` and its message. QEMU terminates after the debug-exit write; its Windows process reports exit status 1, so the planned distinct numeric panic code still needs platform-specific verification.
 - The invalid-image fixture runner passed 12 cases in QEMU: missing file, bad magic, wrong class, wrong machine, wrong type, no load segments, bad entry, overlapping segments, out-of-range segment, truncated segment, truncated header, and oversized kernel. Each produced its expected distinct loader error code. The 32 MB RAM budget has not been measured; the current UEFI QEMU baseline uses 128 MiB because OVMF boot was validated there.
 
@@ -539,7 +547,10 @@ Treat the timing figures as goals, not correctness gates, until measurement is c
 - The original 65 MiB image booted under SeaBIOS x86-64 (`max`, 32 MiB), SeaBIOS i686 (`pentium2`, 32 MiB), and OVMF UEFI (128 MiB). Each reached `FRAMEBUFFER_READY`, removed the temporary identity map, and halted normally. OVMF discovered the FAT16 EFI partition and loaded the fallback EFI application.
 - This is a raw disk/USB image, not an optical ISO. No GPT backup table or El Torito boot catalog is included. The MBR EFI partition and FAT16 filesystem were verified by OVMF booting the loader and opening the kernel path.
 
-### Implementation status (2026-11-17, Milestone 6 memory accounting)
+### Historical implementation status (2026-11-17, Milestone 6 memory accounting)
+
+This entry records the first implementation pass; its pending-QEMU note was
+superseded by the boot handoff measurements dated 2026-11-18 below.
 
 - `BootInfo` reuses its three reserved 64-bit slots for page-table bytes,
   boot-info page bytes, and memory-map backing capacity; its 152-byte layout is
@@ -595,6 +606,28 @@ Treat the timing figures as goals, not correctness gates, until measurement is c
   warning-free x86-64 clippy, and release builds for UEFI, BIOS x86-64, and
   BIOS i686 succeeded; the x86-64 ELF remains 26,176 bytes and each BIOS flat
   payload 39,583 bytes. QEMU graphics verification for this change is pending.
+
+### Milestone 10 complete (2026-11-19)
+
+- The kernel allocates a bounded 1024×768, 32-bit RGB back buffer as 768
+  physical pages, maps the pages into a writable supervisor-only range before
+  removing the identity map, and includes their 3 MiB in live ownership
+  reporting. The page allocator tracks allocations so release rejects invalid
+  and repeated frees.
+- Public pixel, clipped rectangle and MSB-first monochrome bitmap operations
+  draw into RAM. Rendering accumulates a bounded dirty rectangle and copies
+  only that rectangle to the firmware framebuffer with volatile writes; the
+  framebuffer is never read. The renderer supports RGBX8888, BGRX8888, RGB888
+  and BGR888 and validates pitch, size and clipping bounds.
+- `scripts/build-hybrid.ps1 -TestGraphics` builds a visual fixture.
+  `python scripts/check-graphics.py` verifies its exact pixel colors, bitmap
+  bit order, short-input rejection and right/bottom clipping from QEMU
+  screenshots. It also verifies console drawing and scrolling on BIOS VBE
+  x86-64, BIOS VBE i686 and UEFI GOP. The fixture checks all four software
+  pixel encoders; QEMU presents BIOS in 24-bit and UEFI in 32-bit mode.
+- The existing `graphics::print` path remains available for future syscall
+  output. VGA text fallback, 16-bit VBE, write combining and physical hardware
+  validation remain deferred.
 
 ### Boot handoff and console verification (2026-11-18)
 
@@ -726,9 +759,93 @@ respectively. Live image, stack and paging structures after teardown were
 116 KiB, 96 KiB, and 108 KiB, with zero reclaimed bytes on each path.
 Peak RAM was not measured.
 
-Milestone 9 remains open. The suite still needs injected malformed input,
-controller timeout/parity errors and queue overflow/recovery. USB and
-physical hardware were outside this run.
+### Milestone 9 PS/2 input verification (2026-11-19)
+
+IRQ1 and IRQ12 share the 8042 data register. The controller's AUX status bit
+selects the decoder for each byte. A standard three-byte mouse packet delivers
+signed nine-bit X/Y movement (positive Y is up) and the current left, right and
+middle button states. A hardware counter overflow suppresses movement on the
+affected axis. The foreground loop reports pointer events on serial.
+
+Both devices share a 15-event FIFO. When full, the driver keeps the queued
+events, drops the incoming event and latches an overflow diagnostic for its
+source. Keyboard parity, timeout and device overrun errors discard damaged
+input and clear partial sequences and held modifiers. Each port is probed
+with bounded waits.
+
+Build the fixtures and run the regression suite from the repository root.
+
+```powershell
+.\scripts\build-hybrid.ps1 -TestInput
+.\scripts\build-hybrid.ps1 -TestException
+.\scripts\build-hybrid.ps1 -TestExceptionError
+.\scripts\build-hybrid.ps1 -TestDoubleFault
+.\scripts\build-hybrid.ps1 -TestUnexpectedIrq
+.\scripts\build-bios.ps1 -TestE820 exact
+.\scripts\build-bios.ps1 -TestE820 overflow
+.\scripts\build-hybrid.ps1
+python scripts/check-boot.py
+```
+
+The idle-edge test samples HLT and IP together, waits for the first glyph,
+and stops at STI with IF clear. With periodic PIT wakeups disabled, an
+injected IRQ1 must wake the guest and render the next glyph. The suite
+also exercises Print Screen, Pause and malformed sequences, Shift and Caps
+Lock, interleaved keyboard and mouse bytes, and QEMU mouse movement and
+button transitions. The test-input image injects parity and timeout status
+at the driver's byte-receive boundary and fills the FIFO before the first
+foreground read. The checks compare all retained characters and exercise
+both devices after overflow. The full boot suite passed on BIOS x86-64 and
+i686 at 32 MiB and on UEFI x86-64 at 128 MiB in QEMU. Five additional
+boots per target passed the idle-edge and pointer checks. USB, wheel
+protocols, ACPI FADT presence checks and physical-machine validation remain
+outside this verification.
+
+### ACPI interrupt routing and double-fault verification (2026-11-19)
+
+UEFI prefers the ACPI 2.0 configuration table GUID and falls back to the
+ACPI 1.0 GUID. BIOS searches the EBDA and the BIOS ROM area. Both pass the
+physical RSDP in the existing boot-info field. The kernel validates the
+ACPI checksums, reads the MADT through a temporary high virtual page, and
+clears that mapping before removing the low identity map.
+
+The kernel then maps Local APIC and IOAPIC register pages uncached and
+routes PIT IRQ0, PS/2 keyboard IRQ1, and PS/2 mouse IRQ12 to the boot CPU.
+The routes honor MADT ISA interrupt source overrides, including polarity
+and trigger mode. The IRQ handlers acknowledge the selected controller.
+The legacy 8259 PIC is the fallback when the ACPI xAPIC route is unavailable.
+
+On x86-64, the double-fault gate uses a dedicated IST stack. On i686 it
+switches to a dedicated hardware task and stack. Exception diagnostics
+include vector, error code, and instruction pointer.
+
+    .\scripts\build-hybrid.ps1 -TestException
+    .\scripts\build-hybrid.ps1 -TestExceptionError
+    .\scripts\build-hybrid.ps1 -TestDoubleFault
+    .\scripts\build-hybrid.ps1 -TestUnexpectedIrq
+    .\scripts\build-hybrid.ps1 -TestInput
+    .\scripts\build-bios.ps1 -TestE820 exact
+    .\scripts\build-bios.ps1 -TestE820 overflow
+    .\scripts\build-hybrid.ps1
+    python scripts/check-boot.py
+
+The QEMU suite covers APIC routing, repeated PIT heartbeats, and PS/2
+delivery on BIOS x86-64, BIOS i686, and UEFI x86-64. After identity
+teardown, it checks invalid-opcode, general-protection and stack-induced
+double faults, plus fatal handling of an unassigned IRQ vector. The input
+fixture invokes the spurious interrupt gates and checks that execution returns. The BIOS
+tests with ACPI disabled also exercise PIC timer and input delivery. The
+tested OVMF build stopped before kernel entry with ACPI disabled. The APIC
+path currently targets xAPIC mode on the boot CPU. Physical hardware remains
+unverified.
+
+The release hybrid image was 15,728,640 bytes, with an x86-64 ELF of
+41,888 bytes and BIOS payloads of 80,633 bytes (x86-64) and 76,505 bytes
+(i686). BIOS stage 2 measured 4,420 bytes. Tracked handoff memory and
+live image, stack and paging memory after teardown were 192 and 156 KiB
+on BIOS x86-64, 152 and 132 KiB on BIOS i686, and 212 and 148 KiB on UEFI
+x86-64. The UEFI run reclaimed 36 KiB of boot metadata. Both BIOS runs
+reported zero reclaimed bytes.
 
 ### User-process readiness gate
 
@@ -737,27 +854,28 @@ recorded here. These are prerequisites, not optional scope for the first user
 program. Keep the first process single-tasked and cooperative; a scheduler,
 preemption, writable filesystems and multiple processes are not prerequisites.
 
-1. **Close Milestone 8 interrupt safety.** Give exceptions that can arise in
-   kernel and user context correct frame/error-code handling, preserve the
-   interrupted register state, and make fatal kernel exceptions report and
-   stop without returning. Add a dedicated double-fault stack and validate
-   stack-fault behavior. Complete controller discovery/routing for the
-   supported firmware paths, retaining an explicit legacy PIC fallback; keep
-   interrupt handlers bounded and defer work. Verify timer delivery, EOI,
-   unexpected IRQs and exception diagnostics on BIOS and UEFI QEMU paths.
-2. **Close Milestone 9 event delivery.** Verify the existing PS/2 decoder,
-   bounded queue, overflow/error paths and idle wakeup under injected press,
-   release, extended and malformed sequences. Report unavailable hardware
-   without blocking boot. Test on all supported boot targets; document USB and
-   physical-hardware gaps rather than claiming coverage. User mode does not
-   depend on USB input.
-3. **Settle kernel-owned physical memory.** Add a physical page allocator over
-   validated usable and reclaimable ranges, with explicit reservations for the
+1. **Milestone 8 interrupt safety — verified within the QEMU scope in the
+   milestone audit.** It covers #UD/#GP frames, stack-induced #DF, ACPI xAPIC
+   routing, timer acknowledgements, unexpected and spurious IRQs, and BIOS PIC
+   fallback. Physical hardware and UEFI PIC fallback remain unverified. User
+   exception frames and interrupted-register return are part of the later
+   privilege-transition work.
+2. **Milestone 9 event delivery — verified for standard PS/2 devices in QEMU.**
+   The suite covers the bounded queue, overflow/error paths, and idle wakeup
+   under injected press, release, extended and malformed sequences. Missing
+   8042 hardware does not block boot. USB and physical-hardware coverage remain
+   open; user mode does not depend on USB input.
+3. **Complete kernel-owned physical memory.** The kernel now has an initial
+   physical page allocator and a smoke-tested allocate/free path. Add dedicated
+   tests and complete its ownership review. Cover validated usable and
+   reclaimable ranges, with explicit reservations for the
    kernel, live page tables, stacks, boot metadata and framebuffer/device
    apertures. Reclaim a range only after the last mapping/reference is removed.
    Test overflow, alignment, overlap, exhaustion and 32-bit addressability;
    report owned and reusable bytes and measure peak RAM against the 32 MiB
-   budget. This replaces the current zero-pages-reclaimed state.
+   budget. The current QEMU run reclaimed 36 KiB of UEFI boot metadata and no
+   pages on either BIOS path; peak RAM and the steady-state budget remain
+   unverified.
 4. **Define and verify virtual-memory ownership.** Add page-table operations
    to create/destroy an address space, map/unmap pages and change permissions.
    Keep kernel mappings supervisor-only and consistently mapped in every
@@ -775,11 +893,11 @@ preemption, writable filesystems and multiple processes are not prerequisites.
    exceptions remain fatal. Verify entry to ring 3, syscall return, user
    divide/page faults, and recovery to the kernel loop. No context switching
    or preemption is required for one process.
-6. **Close Milestone 10 console prerequisites.** Add bounded framebuffer
-   allocation for a back buffer and dirty-region copying, with its pages
-   included in memory ownership and the RAM budget. Verify clipping, scrolling,
-   supported pixel formats, BIOS VBE and UEFI GOP, and no framebuffer reads.
-   Establish a kernel console output path that a future write syscall can use.
+6. **Milestone 10 console prerequisites — complete.** The kernel has an
+   allocator-backed 3 MiB buffer, bounded drawing and dirty-region copies,
+   serial memory accounting, and a console print path. QEMU coverage includes
+   clipping, scrolling, all four supported software pixel layouts, BIOS VBE and
+   UEFI GOP. The framebuffer write path contains no reads.
 7. **Specify the boot-file path before adding a filesystem.** Choose and
    document the boot-media block-read interface, on-disk format and exact
    read-only filesystem scope. Validate partition bounds, cluster/extent
@@ -793,16 +911,18 @@ preemption, writable filesystems and multiple processes are not prerequisites.
 The readiness record for each gate must name the commit or implementation
 section, tested BIOS/UEFI targets, commands and observed outcomes, artifact
 sizes, memory measurements, and known exclusions. A successful compile alone
-does not close a gate. As of 2026-11-19, the repository has no allocator, user
+does not close a gate. As of 2026-11-19, the repository has no user
 address-space implementation, ring-3 entry/syscall path, boot-media block
-reader in the kernel, or filesystem. Milestone 10's back buffer and QEMU
-graphics verification are also pending. Therefore Milestone 11 is not ready.
+reader in the kernel, or filesystem. The physical allocator still lacks the
+edge-case tests listed above. Therefore Milestone 11 is not ready.
 
 ### Decisions to defer until relevant
 
 - Exact firmware image versions and whether development images are downloaded or locally supplied: settle in Milestone 0 and document hashes/URLs or expected paths.
 - Back-buffer and write-combining strategy: settle before adding frequently updated console output.
-- Allocator design: choose when the first subsystem needs dynamic allocation; first boot uses explicit page allocations only.
+- Allocator design: the initial boot-map page allocator now supports explicit
+  page allocation and boot-metadata reclamation. Complete its ownership review
+  and edge-case tests before relying on it for broader kernel subsystems.
 - Interrupt controller, timer, keyboard, and storage implementations: decide in their milestones based on the supported hardware matrix, keeping capability detection and fallback behavior explicit.
 - Secure Boot support: out of scope for the initial milestones; decide separately before making any claim of UEFI Secure Boot compatibility.
 

@@ -5,11 +5,21 @@ use aunivra_boot_protocol::{BootInfo, MemoryRegion, MemoryType};
 use aunivra_x86_io::{serial_byte, serial_init};
 use core::{fmt::Write, panic::PanicInfo};
 
-mod graphics;
+mod acpi;
+mod emergency_stack;
+mod firmware_mapping;
+pub mod graphics;
 mod idt;
+mod input;
+mod interrupt_controller;
 mod keyboard;
+mod mouse;
+mod page_allocator;
+mod paging;
 mod pic;
 mod timer;
+
+static mut PAGE_ALLOCATOR: page_allocator::PageAllocator = page_allocator::PageAllocator::new();
 
 #[unsafe(no_mangle)]
 extern "C" fn _start(boot_info: *const BootInfo) -> ! {
@@ -33,40 +43,177 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     if !report_memory_map(info) {
         halt();
     }
-    if graphics::initialize(info) {
+    let memory_map = info.memory_map_physical as *const MemoryRegion;
+    // SAFETY: the map was validated and is identity mapped until the kernel
+    // removes the low mapping below. The allocator is initialized before IRQs
+    // and is only accessed by the kernel main path.
+    let allocator = unsafe { &mut *core::ptr::addr_of_mut!(PAGE_ALLOCATOR) };
+    // SAFETY: report_memory_map validated the map bounds and region ordering.
+    let regions =
+        unsafe { core::slice::from_raw_parts(memory_map, info.memory_map_count as usize) };
+    if allocator.initialize(regions).is_err() {
+        panic!("physical page allocator initialization failed");
+    }
+    let root_physical = info.page_table_root_physical;
+    validate_paging_root(root_physical);
+    let info_size_before_teardown = info.kernel_size.div_ceil(4096) * 4096 + info.stack_size;
+    let graphics_enabled = graphics::initialize(info, root_physical, allocator);
+    if graphics_enabled {
         serial_line("AUNIVRA: FRAMEBUFFER_READY");
+        if !graphics::pixel_format_self_check() {
+            panic!("framebuffer pixel-format self-check failed");
+        }
+        serial_line("AUNIVRA: GRAPHICS_FORMATS_OK");
+        #[cfg(feature = "test-graphics")]
+        if !graphics::draw_graphics_fixture() {
+            panic!("framebuffer primitive fixture failed");
+        }
+        #[cfg(feature = "test-graphics")]
+        serial_line("AUNIVRA: GRAPHICS_PRIMITIVES_OK");
+        serial_write("AUNIVRA: GRAPHICS_MEMORY buffer=0x");
+        serial_hex(graphics::BACK_BUFFER_BYTES as u64);
+        serial_write(" pages=0x");
+        serial_hex(graphics::BACK_BUFFER_PAGES as u64);
+        serial_write(" format=0x");
+        serial_hex(info.framebuffer_format as u64);
+        serial_write(" bpp=0x");
+        serial_hex(
+            (match info.framebuffer_format {
+                1 | 2 => 4,
+                3 | 4 => 3,
+                _ => 0,
+            } * 8) as u64,
+        );
+        serial_write(" allocator_live=0x");
+        serial_hex(allocator.allocated_bytes());
+        serial_write("\n");
     } else {
         serial_line("AUNIVRA: FRAMEBUFFER_UNAVAILABLE");
     }
-    let info_size_before_teardown = info.kernel_size.div_ceil(4096) * 4096 + info.stack_size;
-    let active_tables = remove_identity_map(info.page_table_root_physical);
+    let apic = if info.acpi_rsdp_physical != 0 {
+        firmware_mapping::Window::install(root_physical).and_then(|mut window| {
+            if let Some(madt) = acpi::discover(&mut window, regions, info.acpi_rsdp_physical) {
+                Some((window, madt))
+            } else {
+                window.remove();
+                None
+            }
+        })
+    } else {
+        None
+    };
+    // The retained APIC page table is already counted in the kernel image.
+    let active_tables = remove_identity_map(root_physical) - u64::from(apic.is_some()) * 4096;
+    let reclaimed = match allocator.reclaim_boot_info() {
+        Ok(bytes) => bytes,
+        Err(_) => panic!("physical page reclamation failed"),
+    };
+    let Some(page) = allocator.allocate_page(u64::MAX) else {
+        panic!("physical page allocation exhausted");
+    };
+    if allocator.free_page(page).is_err() {
+        panic!("physical page release failed");
+    }
+    if allocator.free_page(page) != Err(page_allocator::Error::InvalidPage) {
+        panic!("physical page double-free was accepted");
+    }
     serial_write("AUNIVRA: MEMORY_AFTER_TEARDOWN page_tables=0x");
     serial_hex(active_tables);
     serial_write(" image_stack_tables=0x");
     serial_hex(info_size_before_teardown + active_tables);
-    serial_line(" reclaimed=0x0000000000000000");
+    let graphics_bytes = if graphics_enabled {
+        graphics::BACK_BUFFER_BYTES as u64
+    } else {
+        0
+    };
+    serial_write(" graphics_buffer=0x");
+    serial_hex(graphics_bytes);
+    serial_write(" owned_total=0x");
+    serial_hex(info_size_before_teardown + active_tables + graphics_bytes);
+    serial_write(" allocator_live=0x");
+    serial_hex(allocator.allocated_bytes());
+    serial_write(" reclaimed=0x");
+    serial_hex(reclaimed);
+    serial_write(" free=0x");
+    serial_hex(allocator.free_bytes());
+    serial_write("\n");
     serial_line("AUNIVRA: IDENTITY_MAP_REMOVED");
+    if cfg!(feature = "test-double-fault") {
+        // The first push faults below 0x1000, where the low mapping has been
+        // removed. Delivering #PF then faults while stacking its frame.
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            core::arch::asm!("mov rsp, 0x1000", "push 0", "ud2", options(noreturn));
+        }
+        #[cfg(target_arch = "x86")]
+        unsafe {
+            core::arch::asm!("mov esp, 0x1000", "push 0", "ud2", options(noreturn));
+        }
+    }
+    if cfg!(feature = "test-exception-error") {
+        // Selector 0x28 is beyond the installed GDT and #GP pushes its
+        // selector error code. This checks the error-code frame layout.
+        unsafe {
+            core::arch::asm!("mov ax, 0x28", "mov ds, ax", options(noreturn));
+        }
+    }
     if cfg!(feature = "test-exception") {
         // SAFETY: UD2 deliberately raises #UD after the new IDT is installed.
         unsafe { core::arch::asm!("ud2", options(noreturn, nomem, nostack)) };
     }
-    pic::initialize();
+    // Access APIC MMIO only after removing the low aliases.
+    let use_apic =
+        apic.is_some_and(|(mut window, madt)| interrupt_controller::initialize(&mut window, &madt));
+    if use_apic {
+        serial_line("AUNIVRA: INTERRUPT_CONTROLLER=APIC");
+    } else {
+        pic::initialize();
+        serial_line("AUNIVRA: INTERRUPT_CONTROLLER=PIC");
+    }
+    if cfg!(feature = "test-unexpected-irq") {
+        // Vector 0x23 is deliberately not assigned to a device. Exercise the
+        // fatal path used for an unexpected IRQ after controller setup.
+        unsafe {
+            core::arch::asm!("int 0x23", options(noreturn));
+        }
+    }
+    #[cfg(feature = "test-input")]
+    {
+        // Exercise the spurious-vector return paths before unmasking IRQs.
+        unsafe {
+            if use_apic {
+                core::arch::asm!("int 0xff");
+            } else {
+                core::arch::asm!("int 0x27", "int 0x2f");
+            }
+        }
+        serial_line("AUNIVRA: SPURIOUS_IRQ_RETURNED");
+    }
     timer::initialize();
-    let mut keyboard = keyboard::Keyboard::initialize();
-    if keyboard.is_some() {
+    let devices = input::initialize();
+    serial_line(if devices.mouse {
+        "AUNIVRA: MOUSE_READY"
+    } else {
+        "AUNIVRA: MOUSE_UNAVAILABLE"
+    });
+    if devices.keyboard {
         serial_line("AUNIVRA: KEYBOARD_READY");
         graphics::print(format_args!("Keyboard: PS/2, US layout. Type to test.\n> "));
     } else {
         serial_line("AUNIVRA: KEYBOARD_UNAVAILABLE");
         graphics::print(format_args!("Keyboard: PS/2 unavailable.\n"));
+    }
+    if !devices.mouse && !devices.keyboard {
         serial_line("AUNIVRA: IDLE");
     }
+    #[cfg(feature = "test-input")]
+    input::inject_test_samples();
     let mut input_length = 0usize;
     let mut reported_ticks = timer::ticks();
     loop {
-        if let Some(keyboard) = keyboard.as_mut() {
-            match keyboard.wait_event() {
-                Ok(Some(event)) if event.pressed && !event.extended => match event.scan_code {
+        match input::wait_event() {
+            Ok(Some(input::Event::Key(event))) if event.pressed && !event.extended => {
+                match event.scan_code {
                     0x1c => {
                         graphics::print(format_args!("\n> "));
                         input_length = 0;
@@ -81,24 +228,27 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
                             input_length = input_length.saturating_add(1);
                         }
                     }
-                },
-                Ok(_) => {}
-                Err(keyboard::PollError::ControllerUnavailable) => {
+                }
+            }
+            Ok(Some(input::Event::Pointer(event))) => {
+                let _ = writeln!(
+                    SerialWriter,
+                    "AUNIVRA: POINTER dx={} dy={} buttons={}",
+                    event.dx, event.dy, event.buttons
+                );
+            }
+            Ok(_) => {}
+            Err(error) => serial_line(match error {
+                input::Error::ControllerLost => {
                     serial_line("AUNIVRA: KEYBOARD_CONTROLLER_LOST");
                     graphics::print(format_args!("Keyboard: controller unavailable.\n"));
                     halt();
                 }
-                Err(keyboard::PollError::DataError) => {
-                    serial_line("AUNIVRA: KEYBOARD_DATA_ERROR");
-                    graphics::print(format_args!("Keyboard: controller data error.\n"));
-                    halt();
-                }
-                Err(keyboard::PollError::QueueOverflow) => {
-                    serial_line("AUNIVRA: KEYBOARD_QUEUE_OVERFLOW");
-                    graphics::print(format_args!("Keyboard: input queue overflow.\n"));
-                    halt();
-                }
-            }
+                input::Error::KeyboardData => "AUNIVRA: KEYBOARD_DATA_ERROR",
+                input::Error::MouseData => "AUNIVRA: MOUSE_DATA_ERROR",
+                input::Error::KeyboardOverflow => "AUNIVRA: KEYBOARD_QUEUE_OVERFLOW",
+                input::Error::MouseOverflow => "AUNIVRA: MOUSE_QUEUE_OVERFLOW",
+            }),
         }
         let ticks = timer::ticks();
         if ticks != reported_ticks {
@@ -109,10 +259,6 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
                 serial_line("AUNIVRA: TIMER_ALIVE");
             }
             reported_ticks = ticks;
-        }
-        if keyboard.is_none() {
-            // No input queue exists on this path; IRQ0 is the wake source.
-            unsafe { core::arch::asm!("sti; hlt", options(nostack)) };
         }
     }
 }
@@ -249,7 +395,7 @@ fn report_memory_map(info: &BootInfo) -> bool {
     true
 }
 
-fn remove_identity_map(root_physical: u64) -> u64 {
+fn validate_paging_root(root_physical: u64) {
     let root_out_of_range = {
         #[cfg(target_arch = "x86_64")]
         {
@@ -264,6 +410,9 @@ fn remove_identity_map(root_physical: u64) -> u64 {
         serial_line("AUNIVRA: PAGING_ROOT_INVALID");
         halt();
     }
+}
+
+fn remove_identity_map(root_physical: u64) -> u64 {
     // The loaders create trees without shared table pages. Count the root
     // and the hierarchy reachable through retained entries while physical
     // table pointers are still accessible.

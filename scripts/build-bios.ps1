@@ -1,4 +1,4 @@
-param([switch]$TestException, [ValidateSet('exact', 'overflow')] [string]$TestE820)
+param([switch]$TestException, [switch]$TestExceptionError, [switch]$TestDoubleFault, [switch]$TestUnexpectedIrq, [ValidateSet('exact', 'overflow')] [string]$TestE820, [switch]$TestInput, [switch]$TestGraphics)
 $ErrorActionPreference = 'Stop'
 
 $repo = Split-Path -Parent $PSScriptRoot
@@ -6,7 +6,12 @@ Set-Location $repo
 
 $kernelFeatures = @()
 if ($TestException) { $kernelFeatures = @('--features', 'test-exception') }
-cargo build @kernelFeatures --release -p aunivra-kernel --target x86_64-unknown-none
+if ($TestExceptionError) { $kernelFeatures += @('--features', 'test-exception-error') }
+if ($TestDoubleFault) { $kernelFeatures += @('--features', 'test-double-fault') }
+if ($TestUnexpectedIrq) { $kernelFeatures += @('--features', 'test-unexpected-irq') }
+if ($TestInput) { $kernelFeatures += @('--features', 'test-input') }
+if ($TestGraphics) { $kernelFeatures += @('--features', 'test-graphics') }
+cargo rustc @kernelFeatures --release -p aunivra-kernel --target x86_64-unknown-none -- -C relocation-model=static -C link-arg=-Tcrates/kernel/linker.ld
 if ($LASTEXITCODE -ne 0) { throw 'Kernel build failed.' }
 
 $nightly = 'nightly-2026-11-17-x86_64-pc-windows-gnu'
@@ -38,6 +43,10 @@ try {
 
 $image = Join-Path $repo 'build/aunivra-bios.img'
 if ($TestException) { $image = Join-Path $repo 'build/aunivra-bios-exception.img' }
+if ($TestExceptionError) { $image = Join-Path $repo 'build/aunivra-bios-exception-error.img' }
+if ($TestDoubleFault) { $image = Join-Path $repo 'build/aunivra-bios-double-fault.img' }
+if ($TestUnexpectedIrq) { $image = Join-Path $repo 'build/aunivra-bios-unexpected-irq.img' }
+if ($TestInput) { $image = Join-Path $repo 'build/aunivra-bios-input.img' }
 if ($TestE820) { $image = Join-Path $repo "build/aunivra-bios-e820-$TestE820.img" }
 python scripts/pack-bios.py `
     --loader target/x86_64-unknown-none/release/aunivra-loader-bios `

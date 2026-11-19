@@ -8,6 +8,7 @@ from pathlib import Path
 SECTOR = 512
 STAGE2_SECTORS = 16
 KERNEL_LBA = 1 + STAGE2_SECTORS
+MAX_STAGED_KERNEL_BYTES = 0x80000 - 0x10000
 KERNEL_PHYS = 0x200000
 KERNEL_VIRT = 0xFFFFFFFF80000000
 KERNEL32_VIRT = 0xC0000000
@@ -122,8 +123,8 @@ def main():
     sectors64 = (len(kernel64) + SECTOR - 1) // SECTOR
     sectors32 = (len(kernel32) + SECTOR - 1) // SECTOR
     for label, kernel, sectors in (("64-bit", kernel64, sectors64), ("32-bit", kernel32, sectors32)):
-        if not sectors or sectors > 127 or len(kernel) > 0xF000:
-            raise ValueError(f"{label} kernel exceeds the BIOS loader's single-transfer buffer")
+        if not sectors or sectors * SECTOR > MAX_STAGED_KERNEL_BYTES:
+            raise ValueError(f"{label} kernel exceeds the BIOS loader's staging buffer")
     lba64 = KERNEL_LBA
     lba32 = lba64 + sectors64
     patch_unique(stage2, b"\x43\x53", struct.pack("<H", sectors64), "64-bit kernel sector count")

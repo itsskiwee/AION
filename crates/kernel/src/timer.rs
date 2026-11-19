@@ -31,7 +31,7 @@ pub fn initialize() {
         outb(PIT_CHANNEL0, PIT_DIVISOR as u8);
         outb(PIT_CHANNEL0, (PIT_DIVISOR >> 8) as u8);
     }
-    super::pic::unmask(0);
+    super::interrupt_controller::unmask(0);
 }
 
 #[unsafe(no_mangle)]
@@ -40,5 +40,5 @@ extern "C" fn timer_irq() {
     unsafe {
         TICKS = TICKS.wrapping_add(1);
     }
-    super::pic::eoi(0);
+    super::interrupt_controller::eoi(0);
 }

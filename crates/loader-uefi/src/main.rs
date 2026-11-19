@@ -117,6 +117,18 @@ fn main() -> Status {
 }
 
 unsafe fn boot_kernel() -> Status {
+    use uefi::table::cfg::ConfigTableEntry;
+
+    let acpi_rsdp_physical = uefi::system::with_config_table(|tables| {
+        [ConfigTableEntry::ACPI2_GUID, ConfigTableEntry::ACPI_GUID]
+            .iter()
+            .find_map(|guid| {
+                tables
+                    .iter()
+                    .find(|table| table.guid == *guid && !table.address.is_null())
+            })
+            .map_or(0, |table| table.address as u64)
+    });
     let framebuffer = configure_framebuffer();
     if framebuffer.is_some() {
         serial_line("AUNIVRA: GOP_READY");
@@ -320,6 +332,7 @@ unsafe fn boot_kernel() -> Status {
         boot_page.cast::<BootInfo>().write(BootInfo {
             memory_map_physical: map_page.as_ptr() as u64,
             memory_map_count: count as u64,
+            acpi_rsdp_physical,
             kernel_physical_base: physical_start,
             kernel_virtual_base: virtual_start,
             kernel_size: physical_end - physical_start,

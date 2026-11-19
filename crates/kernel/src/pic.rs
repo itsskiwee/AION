@@ -54,3 +54,25 @@ pub fn eoi(irq: u8) {
         outb(MASTER_COMMAND, EOI);
     }
 }
+/// Handle the two vectors the 8259A can emit for spurious IRQs.
+pub fn unexpected(irq: u8) -> bool {
+    let command = if irq == 7 {
+        MASTER_COMMAND
+    } else {
+        SLAVE_COMMAND
+    };
+    // OCW3 selects the in-service register. A spurious slave IRQ still
+    // leaves the master cascade in service, so acknowledge just the master.
+    unsafe {
+        outb(command, 0x0b);
+        let in_service = aunivra_x86_io::inb(command) & 0x80 != 0;
+        outb(command, 0x0a);
+        if !in_service && irq == 15 {
+            outb(MASTER_COMMAND, EOI);
+        }
+        if in_service {
+            eoi(irq);
+        }
+        in_service
+    }
+}

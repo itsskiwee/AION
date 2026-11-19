@@ -1,13 +1,18 @@
-param([switch]$TestPanic, [switch]$TestException)
+param([switch]$TestPanic, [switch]$TestException, [switch]$TestExceptionError, [switch]$TestDoubleFault, [switch]$TestUnexpectedIrq, [switch]$TestInput, [switch]$TestGraphics)
 $ErrorActionPreference = 'Stop'
 
 $repo = Split-Path -Parent $PSScriptRoot
 Set-Location $repo
 
-$kernelArgs = @('build', '--release', '-p', 'aunivra-kernel', '--target', 'x86_64-unknown-none')
+$kernelArgs = @('rustc', '--release', '-p', 'aunivra-kernel', '--target', 'x86_64-unknown-none')
 if ($TestPanic) { $kernelArgs += @('--features', 'test-panic') }
 if ($TestException) { $kernelArgs += @('--features', 'test-exception') }
-& cargo @kernelArgs
+if ($TestExceptionError) { $kernelArgs += @('--features', 'test-exception-error') }
+if ($TestDoubleFault) { $kernelArgs += @('--features', 'test-double-fault') }
+if ($TestUnexpectedIrq) { $kernelArgs += @('--features', 'test-unexpected-irq') }
+if ($TestInput) { $kernelArgs += @('--features', 'test-input') }
+if ($TestGraphics) { $kernelArgs += @('--features', 'test-graphics') }
+& cargo @kernelArgs -- -C relocation-model=static -C link-arg=-Tcrates/kernel/linker.ld
 if ($LASTEXITCODE -ne 0) { throw 'Kernel build failed.' }
 cargo build --release -p aunivra-loader-uefi --target x86_64-unknown-uefi
 if ($LASTEXITCODE -ne 0) { throw 'UEFI loader build failed.' }

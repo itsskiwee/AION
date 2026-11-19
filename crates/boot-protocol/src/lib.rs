@@ -53,6 +53,7 @@ pub struct BootInfo {
     pub kernel_size: u64,
     pub stack_virtual_base: u64,
     pub stack_size: u64,
+    /// Physical address of the firmware RSDP, or zero if unavailable.
     pub acpi_rsdp_physical: u64,
     pub framebuffer_physical: u64,
     pub framebuffer_size: u64,

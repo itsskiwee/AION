@@ -166,10 +166,33 @@ e820_done:
 load_kernel32:
     movw $kernel32_dap, %si
 load_selected_kernel:
+    /* Read at most 32 KiB per EDD call without crossing a 64 KiB boundary.
+     * The packers bound the entire staging range to 0x10000..0x80000.
+     */
+    movw 2(%si), %cx
+load_kernel_chunk:
+    movw $64, %bx
+    cmpw %bx, %cx
+    jae kernel_chunk_ready
+    movw %cx, %bx
+kernel_chunk_ready:
+    movw %bx, 2(%si)
+    pusha
     movb 0x4ff4, %dl
     movb $0x42, %ah
     int $0x13
+    popa
     jc stage2_error
+    cmpw %bx, 2(%si)
+    jne stage2_error
+    subw %bx, %cx
+    jz kernel_loaded
+    movzwl %bx, %eax
+    addl %eax, 8(%si)
+    adcl $0, 12(%si)
+    addw $0x800, 6(%si)
+    jmp load_kernel_chunk
+kernel_loaded:
     inb $0x92, %al
     orb $2, %al
     andb $0xfe, %al
@@ -793,6 +816,50 @@ serial_print32:
 map_overlap_error_text:
     .asciz "AUNIVRA: BIOS_ERROR=0xB005 E820_MAP_OVERLAP_OR_RANGE\r\n"
 
+/* ACPI 6.5 §5.2.5: scan the first KiB of the EBDA, then the BIOS ROM.
+ * Paging is still off and the protected-mode segments are flat.
+ */
+find_rsdp:
+    movzwl 0x40e, %esi
+    shll $4, %esi
+    cmpl $0x80000, %esi
+    jb rsdp_rom
+    cmpl $0x9fc00, %esi
+    ja rsdp_rom
+    leal 1024(%esi), %edx
+    call scan_rsdp
+    testl %eax, %eax
+    jnz rsdp_return
+rsdp_rom:
+    movl $0xe0000, %esi
+    movl $0x100000, %edx
+scan_rsdp:
+    leal 20(%esi), %eax
+    cmpl %edx, %eax
+    ja rsdp_missing
+    cmpl $0x20445352, (%esi)
+    jne rsdp_next
+    cmpl $0x20525450, 4(%esi)
+    jne rsdp_next
+    movl %esi, %edi
+    movl $20, %ecx
+    xorl %eax, %eax
+rsdp_checksum:
+    addb (%edi), %al
+    incl %edi
+    loop rsdp_checksum
+    testb %al, %al
+    jnz rsdp_next
+    movl %esi, %eax
+rsdp_return:
+    ret
+rsdp_next:
+    addl $16, %esi
+    jmp scan_rsdp
+rsdp_missing:
+    xorl %eax, %eax
+    ret
+
 fill_boot_info:
     movl $0, 0xA000
     movl $0, 0xA004
@@ -830,7 +897,8 @@ fill_boot_info:
 18:
     movl $0x8000, 0xA040
     movl $0, 0xA044
-    movl $0, 0xA048
+    call find_rsdp
+    movl %eax, 0xA048
     movl $0, 0xA04c
     movl bios_fb_base, %eax
     movl %eax, 0xA050

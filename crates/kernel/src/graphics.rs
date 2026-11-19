@@ -7,6 +7,7 @@
 //! very slow). It keeps the characters on screen in a small text buffer and
 //! redraws from that when it scrolls.
 
+use crate::{firmware_mapping::Window, page_allocator::PageAllocator, paging};
 use aunivra_boot_protocol::{BootInfo, FramebufferFormat};
 use core::fmt::{self, Write};
 use core::ptr;
@@ -16,6 +17,16 @@ use core::ptr;
 static FONT: &[u8; 4096] = include_bytes!("font8x16.bin");
 const GLYPH_WIDTH: usize = 8;
 const GLYPH_HEIGHT: usize = 16;
+
+const BUFFER_WIDTH: usize = 1024;
+const BUFFER_HEIGHT: usize = 768;
+const BUFFER_PIXELS: usize = BUFFER_WIDTH * BUFFER_HEIGHT;
+pub const BACK_BUFFER_PAGES: usize = BUFFER_PIXELS * core::mem::size_of::<u32>() / 4096;
+pub const BACK_BUFFER_BYTES: usize = BACK_BUFFER_PAGES * 4096;
+#[cfg(target_arch = "x86_64")]
+const BACK_BUFFER_VIRTUAL_BASE: usize = 0xffff_ffff_c080_0000;
+#[cfg(target_arch = "x86")]
+const BACK_BUFFER_VIRTUAL_BASE: usize = 0xc080_0000;
 
 /// Largest text grid kept in memory: 1600x1200 at 8x16 cells.
 const MAX_COLUMNS: usize = 200;
@@ -31,20 +42,39 @@ static mut TEXT: [[u8; MAX_COLUMNS]; MAX_ROWS] = [[0; MAX_COLUMNS]; MAX_ROWS];
 
 /// Set up the console from the loader's framebuffer description and print the
 /// boot banner. Returns false when there is no usable framebuffer.
-pub fn initialize(info: &BootInfo) -> bool {
+pub fn initialize(info: &BootInfo, root_physical: u64, allocator: &mut PageAllocator) -> bool {
     // SAFETY: the loader maps the described framebuffer at
     // `framebuffer_virtual_base` and nothing else writes to it.
     let Some(screen) = (unsafe { Screen::from_boot_info(info) }) else {
         return false;
     };
+    let Some(mut window) = Window::install(root_physical) else {
+        return false;
+    };
+    for index in 0..BACK_BUFFER_PAGES {
+        let Some(physical) = allocator.allocate_page(u32::MAX as u64) else {
+            panic!("framebuffer back-buffer allocation failed");
+        };
+        let virtual_address = BACK_BUFFER_VIRTUAL_BASE + index * 4096;
+        if paging::map_writable_page(
+            root_physical,
+            virtual_address,
+            physical,
+            allocator,
+            &mut window,
+        )
+        .is_err()
+        {
+            panic!("framebuffer back-buffer mapping failed");
+        }
+    }
+    window.remove();
+    let mut screen = screen;
+    screen.back_buffer = BACK_BUFFER_VIRTUAL_BASE as *mut u32;
+    let (width, height) = (screen.width, screen.height);
+    screen.fill_rect(0, 0, width, height, BACKGROUND);
+    screen.present();
     let console = Console::new(screen);
-    console.screen.fill_rect(
-        0,
-        0,
-        console.screen.width,
-        console.screen.height,
-        BACKGROUND,
-    );
     // SAFETY: the kernel is single-threaded with interrupts disabled, so there
     // is no concurrent access to the console.
     unsafe { *ptr::addr_of_mut!(CONSOLE) = Some(console) };
@@ -60,13 +90,51 @@ pub fn initialize(info: &BootInfo) -> bool {
         arch
     ));
     print(format_args!(
-        "Framebuffer: {}x{}, {} bpp\n",
+        "Framebuffer: {}x{}, {} bpp, buffer {} pages\n",
         info.framebuffer_width,
         info.framebuffer_height,
-        bytes_per_pixel(info.framebuffer_format).unwrap_or(0) * 8
+        bytes_per_pixel(info.framebuffer_format).unwrap_or(0) * 8,
+        BACK_BUFFER_PAGES
     ));
     print(format_args!("Boot complete.\n"));
     true
+}
+
+/// Check byte packing for all 24/32-bit RGB and BGR layouts supported by the
+/// framebuffer handoff. This is also used by the graphics boot fixture.
+pub fn pixel_format_self_check() -> bool {
+    let sample = Rgb(0x12, 0x34, 0x56);
+    [
+        (FramebufferFormat::Rgbx8888, 4, true, [0x12, 0x34, 0x56]),
+        (FramebufferFormat::Bgrx8888, 4, false, [0x56, 0x34, 0x12]),
+        (FramebufferFormat::Rgb888, 3, true, [0x12, 0x34, 0x56]),
+        (FramebufferFormat::Bgr888, 3, false, [0x56, 0x34, 0x12]),
+    ]
+    .into_iter()
+    .all(|(format, bpp, red_first, expected)| {
+        pixel_layout(format as u32) == Some((bpp, red_first))
+            && encode_pixel(sample, red_first) == expected
+    })
+}
+
+#[cfg(feature = "test-graphics")]
+pub fn draw_graphics_fixture() -> bool {
+    fill_rect(900, 0, 32, 16, Color(255, 0, 0));
+    fill_rect(932, 0, 32, 16, Color(0, 255, 0));
+    put_pixel(964, 0, Color(0, 0, 255));
+    let bitmap_ok = draw_bitmap(
+        900,
+        16,
+        8,
+        1,
+        &[0b1010_1010],
+        Color(255, 255, 255),
+        Color(0, 0, 0),
+    );
+    let rejects_short_bitmap =
+        !draw_bitmap(900, 16, 8, 1, &[], Color(255, 255, 255), Color(0, 0, 0));
+    fill_rect(1020, 764, 32, 32, Color(255, 255, 0));
+    bitmap_ok && rejects_short_bitmap && pixel_format_self_check()
 }
 
 /// Write formatted text to the console. Does nothing before `initialize`.
@@ -85,71 +153,136 @@ pub fn backspace() {
     }
 }
 
+/// RGB color used by the pixel, rectangle, and bitmap drawing operations.
+#[derive(Clone, Copy)]
+pub struct Color(pub u8, pub u8, pub u8);
+
+/// Draw one pixel into the RAM back buffer and present its dirty rectangle.
+pub fn put_pixel(x: usize, y: usize, color: Color) {
+    with_console(|console| {
+        console
+            .screen
+            .put_pixel(x, y, Rgb(color.0, color.1, color.2));
+        console.screen.present();
+    });
+}
+
+/// Fill a clipped rectangle, then copy only the changed bounding rectangle
+/// from the back buffer to the framebuffer.
+pub fn fill_rect(x: usize, y: usize, width: usize, height: usize, color: Color) {
+    with_console(|console| {
+        console
+            .screen
+            .fill_rect(x, y, width, height, Rgb(color.0, color.1, color.2));
+        console.screen.present();
+    });
+}
+
+/// Draw a row-major, most-significant-bit-first monochrome bitmap. Each row
+/// occupies `ceil(width / 8)` bytes; source pixels beyond the screen are
+/// clipped and never affect the framebuffer outside its bounds.
+pub fn draw_bitmap(
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+    bitmap: &[u8],
+    foreground: Color,
+    background: Color,
+) -> bool {
+    let Some(row_bytes) = width.checked_add(7).map(|value| value / 8) else {
+        return false;
+    };
+    let Some(required_bytes) = row_bytes.checked_mul(height) else {
+        return false;
+    };
+    if width == 0 || height == 0 || bitmap.len() < required_bytes {
+        return false;
+    }
+    let Some(console) = (unsafe { (*ptr::addr_of_mut!(CONSOLE)).as_mut() }) else {
+        return false;
+    };
+    console.screen.draw_bitmap(
+        x,
+        y,
+        width,
+        height,
+        bitmap,
+        Rgb(foreground.0, foreground.1, foreground.2),
+        Rgb(background.0, background.1, background.2),
+    );
+    console.screen.present();
+    true
+}
+
+fn with_console(action: impl FnOnce(&mut Console)) {
+    // SAFETY: rendering runs only in the foreground kernel context and the
+    // interrupt handlers do not access the console.
+    if let Some(console) = unsafe { (*ptr::addr_of_mut!(CONSOLE)).as_mut() } {
+        action(console);
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Rgb(u8, u8, u8);
 
 fn bytes_per_pixel(format: u32) -> Option<usize> {
+    pixel_layout(format).map(|(bytes_per_pixel, _)| bytes_per_pixel)
+}
+
+fn pixel_layout(format: u32) -> Option<(usize, bool)> {
     match format {
-        f if f == FramebufferFormat::Rgbx8888 as u32 || f == FramebufferFormat::Bgrx8888 as u32 => {
-            Some(4)
-        }
-        f if f == FramebufferFormat::Rgb888 as u32 || f == FramebufferFormat::Bgr888 as u32 => {
-            Some(3)
-        }
+        f if f == FramebufferFormat::Rgbx8888 as u32 => Some((4, true)),
+        f if f == FramebufferFormat::Bgrx8888 as u32 => Some((4, false)),
+        f if f == FramebufferFormat::Rgb888 as u32 => Some((3, true)),
+        f if f == FramebufferFormat::Bgr888 as u32 => Some((3, false)),
         _ => None,
     }
 }
 
 struct Screen {
     base: *mut u8,
+    back_buffer: *mut u32,
     width: usize,
     height: usize,
     pitch: usize,
     bytes_per_pixel: usize,
     red_first: bool,
-    aligned_pixels: bool,
+    dirty: Option<(usize, usize, usize, usize)>,
 }
 
 impl Screen {
     unsafe fn from_boot_info(info: &BootInfo) -> Option<Self> {
-        let bytes_per_pixel = bytes_per_pixel(info.framebuffer_format)?;
+        let (bytes_per_pixel, red_first) = pixel_layout(info.framebuffer_format)?;
         let width = info.framebuffer_width as usize;
         let height = info.framebuffer_height as usize;
         let pitch = info.framebuffer_pitch as usize;
         let size = usize::try_from(info.framebuffer_size).ok()?;
         let base = usize::try_from(info.framebuffer_virtual_base).ok()?;
         base.checked_add(size)?;
+        let required_pitch = width.checked_mul(bytes_per_pixel)?;
+        let required_size = pitch.checked_mul(height)?;
         if base == 0
             || width < GLYPH_WIDTH
             || height < GLYPH_HEIGHT
-            || pitch < width.checked_mul(bytes_per_pixel)?
-            || pitch.checked_mul(height)? > size
+            || pitch < required_pitch
+            || required_size > size
         {
             return None;
         }
-        let red_first = info.framebuffer_format == FramebufferFormat::Rgbx8888 as u32
-            || info.framebuffer_format == FramebufferFormat::Rgb888 as u32;
         Some(Self {
             base: base as *mut u8,
-            aligned_pixels: bytes_per_pixel == 4 && (base | pitch) & 3 == 0,
-            width,
-            height,
+            back_buffer: ptr::null_mut(),
+            width: width.min(BUFFER_WIDTH),
+            height: height.min(BUFFER_HEIGHT),
             pitch,
             bytes_per_pixel,
             red_first,
+            dirty: None,
         })
     }
 
-    /// Byte order in memory for one pixel of `color`.
-    fn encode(&self, color: Rgb) -> [u8; 4] {
-        if self.red_first {
-            [color.0, color.1, color.2, 0]
-        } else {
-            [color.2, color.1, color.0, 0]
-        }
-    }
-
-    fn fill_rect(&self, x: usize, y: usize, width: usize, height: usize, color: Rgb) {
+    fn fill_rect(&mut self, x: usize, y: usize, width: usize, height: usize, color: Rgb) {
         let end_x = x.saturating_add(width).min(self.width);
         let end_y = y.saturating_add(height).min(self.height);
         for row in y..end_y {
@@ -160,50 +293,103 @@ impl Screen {
     }
 
     /// Draw one character cell at text position (`column`, `row`).
-    fn draw_glyph(&self, column: usize, row: usize, byte: u8) {
+    fn draw_glyph(&mut self, column: usize, row: usize, byte: u8) {
         let byte = if byte == 0 { b' ' } else { byte };
         let x0 = column * GLYPH_WIDTH;
         let y0 = row * GLYPH_HEIGHT;
         self.draw_bitmap(
             x0,
             y0,
+            GLYPH_WIDTH,
+            GLYPH_HEIGHT,
             &FONT[byte as usize * GLYPH_HEIGHT..][..GLYPH_HEIGHT],
             FOREGROUND,
             BACKGROUND,
         );
     }
 
-    fn draw_bitmap(&self, x: usize, y: usize, bitmap: &[u8], fg: Rgb, bg: Rgb) {
-        for (dy, bits) in bitmap.iter().take(GLYPH_HEIGHT).enumerate() {
-            for dx in 0..GLYPH_WIDTH {
-                let lit = bits & (0x80 >> dx) != 0;
-                self.put_pixel(
-                    x.saturating_add(dx),
-                    y.saturating_add(dy),
-                    if lit { fg } else { bg },
-                );
+    #[allow(clippy::too_many_arguments)]
+    fn draw_bitmap(
+        &mut self,
+        x: usize,
+        y: usize,
+        width: usize,
+        height: usize,
+        bitmap: &[u8],
+        fg: Rgb,
+        bg: Rgb,
+    ) {
+        let row_bytes = width.div_ceil(8);
+        let end_x = x.saturating_add(width).min(self.width);
+        let end_y = y.saturating_add(height).min(self.height);
+        for screen_y in y..end_y {
+            let source_y = screen_y - y;
+            for screen_x in x..end_x {
+                let source_x = screen_x - x;
+                let bits = bitmap[source_y * row_bytes + source_x / 8];
+                let lit = bits & (0x80 >> (source_x % 8)) != 0;
+                self.put_pixel(screen_x, screen_y, if lit { fg } else { bg });
             }
         }
     }
 
-    fn put_pixel(&self, x: usize, y: usize, color: Rgb) {
+    fn put_pixel(&mut self, x: usize, y: usize, color: Rgb) {
         if x >= self.width || y >= self.height {
             return;
         }
-        let pixel = self.encode(color);
-        let offset = y * self.pitch + x * self.bytes_per_pixel;
-        // SAFETY: x and y are inside the validated width/height, and
-        // pitch * height fits in the framebuffer size checked at setup.
-        unsafe {
-            let at = self.base.add(offset);
-            if self.aligned_pixels {
-                ptr::write_volatile(at.cast::<u32>(), u32::from_le_bytes(pixel));
-            } else {
-                for (index, byte) in pixel.iter().take(self.bytes_per_pixel).enumerate() {
-                    ptr::write_volatile(at.add(index), *byte);
+        let index = y * BUFFER_WIDTH + x;
+        // SAFETY: the caller installs a writable mapping for the fixed-size
+        // back buffer before creating the console; this is the sole writer.
+        unsafe { self.back_buffer.add(index).write(pack(color)) };
+        self.mark_dirty(x, y);
+    }
+
+    fn mark_dirty(&mut self, x: usize, y: usize) {
+        self.dirty = Some(match self.dirty {
+            Some((left, top, right, bottom)) => {
+                (left.min(x), top.min(y), right.max(x + 1), bottom.max(y + 1))
+            }
+            None => (x, y, x + 1, y + 1),
+        });
+    }
+
+    /// Flush the accumulated rectangle without reading any video memory.
+    fn present(&mut self) {
+        let Some((left, top, right, bottom)) = self.dirty.take() else {
+            return;
+        };
+        for y in top..bottom {
+            for x in left..right {
+                // SAFETY: x/y are inside the clipped back-buffer surface.
+                let packed = unsafe { self.back_buffer.add(y * BUFFER_WIDTH + x).read() };
+                let color = Rgb((packed >> 16) as u8, (packed >> 8) as u8, packed as u8);
+                let pixel = encode_pixel(color, self.red_first);
+                let offset = y * self.pitch + x * self.bytes_per_pixel;
+                // SAFETY: framebuffer geometry and pitch were validated at
+                // setup, and these volatile writes stay within the pixel.
+                unsafe {
+                    let at = self.base.add(offset);
+                    for (index, byte) in pixel.iter().take(self.bytes_per_pixel).enumerate() {
+                        ptr::write_volatile(at.add(index), *byte);
+                    }
+                    if self.bytes_per_pixel == 4 {
+                        ptr::write_volatile(at.add(3), 0);
+                    }
                 }
             }
         }
+    }
+}
+
+fn pack(color: Rgb) -> u32 {
+    (u32::from(color.0) << 16) | (u32::from(color.1) << 8) | u32::from(color.2)
+}
+
+fn encode_pixel(color: Rgb, red_first: bool) -> [u8; 3] {
+    if red_first {
+        [color.0, color.1, color.2]
+    } else {
+        [color.2, color.1, color.0]
     }
 }
 
@@ -286,6 +472,7 @@ impl Console {
         let (row, column) = (self.row, self.column);
         self.text()[row][column] = 0;
         self.screen.draw_glyph(column, row, b' ');
+        self.screen.present();
     }
 }
 
@@ -300,6 +487,7 @@ impl Write for Console {
             };
             self.put_byte(byte);
         }
+        self.screen.present();
         Ok(())
     }
 }

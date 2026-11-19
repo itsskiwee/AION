@@ -8,6 +8,11 @@ build = "build.rs"
 [features]
 test-panic = []
 test-exception = []
+test-exception-error = []
+test-double-fault = []
+test-unexpected-irq = []
+test-input = []
+test-graphics = []
 
 [dependencies]
 aunivra-x86-io = { path = "../x86-io" }

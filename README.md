@@ -4,13 +4,17 @@ A small x86 operating system written in Rust. The implementation plan and boot c
 
 ## Current stage
 
-One 15 MiB raw MBR disk image boots through BIOS or UEFI. BIOS selects x86-64 or i686 using CPUID. UEFI loads the fallback EFI application from the FAT16 EFI System Partition. All three paths install kernel exception handlers and use IRQ1 for 8042-compatible PS/2 input on legacy PIC hardware. IRQ1 decodes key press and release bytes into a bounded event queue; the kernel halts while that queue is empty.
+Milestones 0–6 and 10 are complete for their documented scope. Milestones 7–9 have the implementation and QEMU verification status recorded in [the milestone audit](implementation/milestone-audit.md); full allocator edge-case coverage and physical-machine testing remain open.
 
-The console uses bounded pixel, rectangle, and 8x16 bitmap drawing operations. It supports 24-bit and 32-bit RGB and BGR layouts, and redraws changed cells when scrolling. Rendering still writes directly to the framebuffer; a back buffer and dirty-region copies are pending because the BIOS loader's kernel transfer buffer is limited to 61,440 bytes.
+The current 15 MiB raw MBR disk image boots through BIOS or UEFI. BIOS selects x86-64 or i686 using CPUID; UEFI loads the fallback EFI application from the FAT16 EFI System Partition. The kernel routes the PIT timer and PS/2 input through the Local APIC and IOAPIC discovered via ACPI, with an 8259 PIC fallback. Keyboard events use IRQ1 and mouse events use IRQ12. A 15-event FIFO delivers key presses, releases, relative pointer movement and button state to the main loop. The CPU sleeps when the queue is empty.
+
+The console renders through a 1024×768, 32-bit RAM back buffer allocated from tracked physical pages. It clips pixel, rectangle, and monochrome bitmap operations to the surface, then copies only the dirty bounding rectangle to the framebuffer. It supports the four 24-bit and 32-bit RGB/BGR layouts and redraws changed cells when scrolling. VGA text fallback, 16-bit pixel formats, and write combining remain future work.
 
 ## Memory so far
 
-The release kernel is 26,176 bytes as the x86-64 ELF and 39,583 bytes as either BIOS flat payload after adding queued key events. The image, stack and paging structures reachable after teardown total 116 KiB on BIOS x86-64, 96 KiB on BIOS i686 and 108 KiB on UEFI x86-64 in QEMU. Both BIOS paths boot at 32 MiB. MMAP_TOTAL reports handoff allocations and MEMORY_AFTER_TEARDOWN reports the live subset. The kernel currently returns zero pages for reuse. See [measurements and limitations](implementation/README.md#boot-handoff-and-console-verification-2026-11-18).
+The 3 MiB graphics buffer uses 768 allocator-owned pages; its page-table pages are included in the live page-table total. `GRAPHICS_MEMORY` and `MEMORY_AFTER_TEARDOWN` report the buffer, live allocation, and total kernel-owned memory. QEMU verification covers BIOS x86-64, BIOS i686, and UEFI at their selected 24-bit and 32-bit modes.
+
+The physical page allocator now tracks live allocations and rejects double frees. The 3 MiB framebuffer buffer is allocated from it on all graphics-capable boot paths. Allocator edge-case coverage and peak-RAM acceptance remain open. See [the audit](implementation/milestone-audit.md) for interrupt-controller and exception verification.
 
 ## Build
 
@@ -26,7 +30,7 @@ The script builds both release artifacts and prints their sizes. To boot the cur
 .\scripts\run-uefi.ps1
 ```
 
-Expected serial markers include `AUNIVRA: LOADER_START`, `AUNIVRA: GOP_READY`, `AUNIVRA: KERNEL_FILE_OK`, `AUNIVRA: EXIT_BOOT_SERVICES`, `AUNIVRA: KERNEL_ENTRY`, `AUNIVRA: BOOT_INFO_OK`, `AUNIVRA: FRAMEBUFFER_READY`, `AUNIVRA: IDENTITY_MAP_REMOVED`, and `AUNIVRA: KEYBOARD_READY`. If no PS/2 keyboard responds, the kernel reports `AUNIVRA: KEYBOARD_UNAVAILABLE` and halts; controller loss and data errors have separate markers.
+Expected serial markers include `AUNIVRA: LOADER_START`, `AUNIVRA: GOP_READY`, `AUNIVRA: KERNEL_FILE_OK`, `AUNIVRA: EXIT_BOOT_SERVICES`, `AUNIVRA: KERNEL_ENTRY`, `AUNIVRA: BOOT_INFO_OK`, `AUNIVRA: FRAMEBUFFER_READY`, `AUNIVRA: IDENTITY_MAP_REMOVED`, and `AUNIVRA: KEYBOARD_READY`. The kernel reports availability for each PS/2 device and continues booting if either is absent. Mouse events appear on serial as `AUNIVRA: POINTER dx=-7 dy=-4 buttons=1`. Keyboard data errors and queue overflow have separate diagnostics, and input resumes after either condition.
 
 To exercise the kernel panic path, run `.\scripts\build.ps1 -TestPanic` and then `.\scripts\run-uefi.ps1 -Headless`. The QEMU command includes `isa-debug-exit`; the panic message is written to COM1 before exit.
 

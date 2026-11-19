@@ -197,9 +197,9 @@ def main():
     kernel32, entry32 = bios.flatten_kernel32(args.kernel32.read_bytes())
     sectors64 = math.ceil(len(kernel64) / SECTOR)
     sectors32 = math.ceil(len(kernel32) / SECTOR)
-    for label, image, count in (("64-bit", kernel64, sectors64), ("32-bit", kernel32, sectors32)):
-        if not count or count > 127 or len(image) > 0xF000:
-            raise ValueError(f"{label} kernel exceeds the BIOS loader's transfer limit")
+    for label, count in (("64-bit", sectors64), ("32-bit", sectors32)):
+        if not count or count * SECTOR > bios.MAX_STAGED_KERNEL_BYTES:
+            raise ValueError(f"{label} kernel exceeds the BIOS loader's staging buffer")
     lba64 = bios.KERNEL_LBA
     lba32 = lba64 + sectors64
     bios.patch_unique(stage2, b"\x43\x53", struct.pack("<H", sectors64), "64-bit sector count")
