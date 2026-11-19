@@ -7,7 +7,11 @@
 //! very slow). It keeps the characters on screen in a small text buffer and
 //! redraws from that when it scrolls.
 
-use crate::{firmware_mapping::Window, page_allocator::PageAllocator, paging};
+use crate::{
+    firmware_mapping::Window,
+    page_allocator::{PHYSICAL_ADDRESS_LIMIT, PageAllocator},
+    paging,
+};
 use aunivra_boot_protocol::{BootInfo, FramebufferFormat};
 use core::fmt::{self, Write};
 use core::ptr;
@@ -23,10 +27,7 @@ const BUFFER_HEIGHT: usize = 768;
 const BUFFER_PIXELS: usize = BUFFER_WIDTH * BUFFER_HEIGHT;
 pub const BACK_BUFFER_PAGES: usize = BUFFER_PIXELS * core::mem::size_of::<u32>() / 4096;
 pub const BACK_BUFFER_BYTES: usize = BACK_BUFFER_PAGES * 4096;
-#[cfg(target_arch = "x86_64")]
-const BACK_BUFFER_VIRTUAL_BASE: usize = 0xffff_ffff_c080_0000;
-#[cfg(target_arch = "x86")]
-const BACK_BUFFER_VIRTUAL_BASE: usize = 0xc080_0000;
+const PAGE_SIZE: usize = 4096;
 
 /// Largest text grid kept in memory: 1600x1200 at 8x16 cells.
 const MAX_COLUMNS: usize = 200;
@@ -48,14 +49,43 @@ pub fn initialize(info: &BootInfo, root_physical: u64, allocator: &mut PageAlloc
     let Some(screen) = (unsafe { Screen::from_boot_info(info) }) else {
         return false;
     };
+    let Some(back_buffer_base) = info
+        .framebuffer_virtual_base
+        .checked_add(info.framebuffer_size)
+        .and_then(|end| end.checked_add(PAGE_SIZE as u64 - 1))
+        .map(|end| end & !(PAGE_SIZE as u64 - 1))
+        .and_then(|base| usize::try_from(base).ok())
+    else {
+        return false;
+    };
+    if back_buffer_base.checked_add(BACK_BUFFER_BYTES).is_none() {
+        return false;
+    }
     let Some(mut window) = Window::install(root_physical) else {
         return false;
     };
+    // Reserve the whole surface before installing any mappings. If RAM is
+    // short, release the partial reservation and keep the serial-only path.
+    let mut back_buffer_pages = [0u64; BACK_BUFFER_PAGES];
     for index in 0..BACK_BUFFER_PAGES {
-        let Some(physical) = allocator.allocate_page(u32::MAX as u64) else {
-            panic!("framebuffer back-buffer allocation failed");
+        let Some(physical) = allocator.allocate_page(PHYSICAL_ADDRESS_LIMIT) else {
+            for page in &back_buffer_pages[..index] {
+                let _ = allocator.free_page(*page);
+            }
+            window.remove();
+            return false;
         };
-        let virtual_address = BACK_BUFFER_VIRTUAL_BASE + index * 4096;
+        back_buffer_pages[index] = physical;
+    }
+    for index in 0..BACK_BUFFER_PAGES {
+        let physical = back_buffer_pages[index];
+        let Some(virtual_address) = back_buffer_base.checked_add(index * PAGE_SIZE) else {
+            for page in &back_buffer_pages[index..] {
+                let _ = allocator.free_page(*page);
+            }
+            window.remove();
+            return false;
+        };
         if paging::map_writable_page(
             root_physical,
             virtual_address,
@@ -65,12 +95,16 @@ pub fn initialize(info: &BootInfo, root_physical: u64, allocator: &mut PageAlloc
         )
         .is_err()
         {
-            panic!("framebuffer back-buffer mapping failed");
+            for page in &back_buffer_pages[index..] {
+                let _ = allocator.free_page(*page);
+            }
+            window.remove();
+            return false;
         }
     }
     window.remove();
     let mut screen = screen;
-    screen.back_buffer = BACK_BUFFER_VIRTUAL_BASE as *mut u32;
+    screen.back_buffer = back_buffer_base as *mut u32;
     let (width, height) = (screen.width, screen.height);
     screen.fill_rect(0, 0, width, height, BACKGROUND);
     screen.present();

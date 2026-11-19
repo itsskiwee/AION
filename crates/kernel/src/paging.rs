@@ -1,7 +1,10 @@
 //! Add writable, supervisor-only kernel mappings while the loader's identity
 //! aperture is still active.
 
-use crate::{firmware_mapping::Window, page_allocator::PageAllocator};
+use crate::{
+    firmware_mapping::Window,
+    page_allocator::{PHYSICAL_ADDRESS_LIMIT, PageAllocator},
+};
 use core::{arch::asm, ptr};
 
 const PAGE_SIZE: u64 = 4096;
@@ -36,7 +39,7 @@ pub fn map_writable_page(
         let directory = (root_physical as *mut usize).add((virtual_address >> 22) & 0x3ff);
         let entry = directory.read_volatile();
         let table = if entry & 1 == 0 {
-            let physical = allocator.allocate_page(u32::MAX as u64).ok_or(())?;
+            let physical = allocator.allocate_page(PHYSICAL_ADDRESS_LIMIT).ok_or(())?;
             let page = window.map_ram_page(0, physical).ok_or(())?;
             ptr::write_bytes(page, 0, PAGE_SIZE as usize);
             directory.write_volatile(physical as usize | 3);
@@ -80,7 +83,7 @@ unsafe fn child_table(
         }
         return Ok((value & ADDRESS_MASK) as *mut usize);
     }
-    let physical = allocator.allocate_page(u32::MAX as u64).ok_or(())?;
+    let physical = allocator.allocate_page(PHYSICAL_ADDRESS_LIMIT).ok_or(())?;
     let page = window.map_ram_page(0, physical).ok_or(())?;
     unsafe { ptr::write_bytes(page, 0, PAGE_SIZE as usize) };
     unsafe { entry.write_volatile(physical as usize | 3) };

@@ -43,6 +43,16 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     if !report_memory_map(info) {
         halt();
     }
+    #[cfg(feature = "test-allocator")]
+    {
+        if let Err(stage) = page_allocator::self_test() {
+            serial_write("AUNIVRA: PAGE_ALLOCATOR_TEST_FAILED stage=0x");
+            serial_hex(stage as u64);
+            serial_write("\n");
+            panic!("physical page allocator fixture failed");
+        }
+        serial_line("AUNIVRA: PAGE_ALLOCATOR_TESTS_OK");
+    }
     let memory_map = info.memory_map_physical as *const MemoryRegion;
     // SAFETY: the map was validated and is identity mapped until the kernel
     // removes the low mapping below. The allocator is initialized before IRQs
@@ -54,6 +64,13 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     if allocator.initialize(regions).is_err() {
         panic!("physical page allocator initialization failed");
     }
+    serial_write("AUNIVRA: PAGE_ALLOCATOR_READY usable=0x");
+    serial_hex(allocator.free_bytes());
+    serial_write(" reclaimable=0x");
+    serial_hex(allocator.reclaimable_bytes());
+    serial_write(" managed=0x");
+    serial_hex(allocator.managed_bytes());
+    serial_write("\n");
     let root_physical = info.page_table_root_physical;
     validate_paging_root(root_physical);
     let info_size_before_teardown = info.kernel_size.div_ceil(4096) * 4096 + info.stack_size;
@@ -104,7 +121,7 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     };
     // The retained APIC page table is already counted in the kernel image.
     let active_tables = remove_identity_map(root_physical) - u64::from(apic.is_some()) * 4096;
-    let reclaimed = match allocator.reclaim_boot_info() {
+    let reclaimed = match allocator.reclaim_boot_memory() {
         Ok(bytes) => bytes,
         Err(_) => panic!("physical page reclamation failed"),
     };
@@ -141,6 +158,8 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     if cfg!(feature = "test-double-fault") {
         // The first push faults below 0x1000, where the low mapping has been
         // removed. Delivering #PF then faults while stacking its frame.
+        // SAFETY: this test deliberately corrupts the active stack to exercise
+        // the double-fault handler; it never returns.
         #[cfg(target_arch = "x86_64")]
         unsafe {
             core::arch::asm!("mov rsp, 0x1000", "push 0", "ud2", options(noreturn));
@@ -153,6 +172,7 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     if cfg!(feature = "test-exception-error") {
         // Selector 0x28 is beyond the installed GDT and #GP pushes its
         // selector error code. This checks the error-code frame layout.
+        // SAFETY: this test deliberately loads an invalid selector to raise #GP.
         unsafe {
             core::arch::asm!("mov ax, 0x28", "mov ds, ax", options(noreturn));
         }
@@ -173,6 +193,8 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     if cfg!(feature = "test-unexpected-irq") {
         // Vector 0x23 is deliberately not assigned to a device. Exercise the
         // fatal path used for an unexpected IRQ after controller setup.
+        // SAFETY: the interrupt gate and fatal handler are installed before
+        // this deliberate software interrupt.
         unsafe {
             core::arch::asm!("int 0x23", options(noreturn));
         }
@@ -180,6 +202,8 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     #[cfg(feature = "test-input")]
     {
         // Exercise the spurious-vector return paths before unmasking IRQs.
+        // SAFETY: the vectors match the installed controller's spurious IRQ
+        // handlers and are invoked synchronously on the boot CPU.
         unsafe {
             if use_apic {
                 core::arch::asm!("int 0xff");

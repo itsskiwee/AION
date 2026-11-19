@@ -1,4 +1,4 @@
-param([switch]$TestException, [switch]$TestExceptionError, [switch]$TestDoubleFault, [switch]$TestUnexpectedIrq, [ValidateSet('exact', 'overflow')] [string]$TestE820, [switch]$TestInput, [switch]$TestGraphics)
+param([switch]$TestException, [switch]$TestExceptionError, [switch]$TestDoubleFault, [switch]$TestUnexpectedIrq, [ValidateSet('exact', 'overflow')] [string]$TestE820, [switch]$TestInput, [switch]$TestGraphics, [switch]$TestAllocator)
 $ErrorActionPreference = 'Stop'
 
 $repo = Split-Path -Parent $PSScriptRoot
@@ -11,6 +11,7 @@ if ($TestDoubleFault) { $kernelFeatures += @('--features', 'test-double-fault') 
 if ($TestUnexpectedIrq) { $kernelFeatures += @('--features', 'test-unexpected-irq') }
 if ($TestInput) { $kernelFeatures += @('--features', 'test-input') }
 if ($TestGraphics) { $kernelFeatures += @('--features', 'test-graphics') }
+if ($TestAllocator) { $kernelFeatures += @('--features', 'test-allocator') }
 cargo rustc @kernelFeatures --release -p aunivra-kernel --target x86_64-unknown-none -- -C relocation-model=static -C link-arg=-Tcrates/kernel/linker.ld
 if ($LASTEXITCODE -ne 0) { throw 'Kernel build failed.' }
 

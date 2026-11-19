@@ -13,6 +13,7 @@ test-double-fault = []
 test-unexpected-irq = []
 test-input = []
 test-graphics = []
+test-allocator = []
 
 [dependencies]
 aunivra-x86-io = { path = "../x86-io" }

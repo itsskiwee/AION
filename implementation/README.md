@@ -180,7 +180,7 @@ Never assume either path exists.
 
 ## Roadmap
 
-Milestones 0–6 are complete for the scope recorded in [the milestone audit](milestone-audit.md). “Complete” denotes delivery and QEMU verification of each milestone's core objective; it does not imply physical-machine coverage or completion of deferred features listed below.
+Milestones 0–10 are complete for the scope recorded in [the milestone audit](milestone-audit.md). “Complete” denotes delivery and QEMU verification of each milestone's core objective; it does not imply physical-machine coverage or completion of deferred features listed below.
 
 0. **Milestone 0: repository foundation — complete.** Pinned toolchains, workspace, linker/target configuration, Windows scripts and size reporting are documented and available.
 1. **Milestone 1: x86-64 UEFI boot — complete.**
@@ -211,9 +211,13 @@ Milestones 0–6 are complete for the scope recorded in [the milestone audit](mi
      resident use.
    - This milestone accounts for handoff allocations; it does not claim a
      steady-state footprint until an allocator returns reclaimable pages.
-7. **Milestone 7: Physical page allocation, deferred until a consumer exists.**
-   - Return pages only after the kernel has stopped using them and validated
-     their eligibility. Honor i686 physical addressability.
+7. **Milestone 7: Physical page allocation — complete for allocator and
+   steady-state memory ownership in QEMU.**
+   - Return only validated usable pages and return BootInfo/loader-only ranges
+     only after their last kernel mapping and reference are removed.
+   - Validate overflow, alignment, overlap, exhaustion, range capacity and
+     i686 physical addressability; the 32 MiB steady-state Aunivra-owned budget
+     passes on both BIOS CPU paths and UEFI.
 8. **Milestone 8: Exceptions, interrupts, and timer.**
    - Install an x86 IDT with distinct exception diagnostics before enabling
      interrupts.
@@ -866,16 +870,23 @@ preemption, writable filesystems and multiple processes are not prerequisites.
    8042 hardware does not block boot. USB and physical-hardware coverage remain
    open; user mode does not depend on USB input.
 3. **Complete kernel-owned physical memory.** The kernel now has an initial
-   physical page allocator and a smoke-tested allocate/free path. Add dedicated
-   tests and complete its ownership review. Cover validated usable and
-   reclaimable ranges, with explicit reservations for the
-   kernel, live page tables, stacks, boot metadata and framebuffer/device
-   apertures. Reclaim a range only after the last mapping/reference is removed.
-   Test overflow, alignment, overlap, exhaustion and 32-bit addressability;
-   report owned and reusable bytes and measure peak RAM against the 32 MiB
-   budget. The current QEMU run reclaimed 36 KiB of UEFI boot metadata and no
-   pages on either BIOS path; peak RAM and the steady-state budget remain
-   unverified.
+   physical page allocator. **Closed for allocator correctness and
+   steady-state ownership in the tested QEMU scope.** `scripts/check-allocator.py`
+   exercises overflow, inward alignment, overlapping allocatable/reclaimable
+   ranges, exhaustion, invalid/double frees, fragmentation, fixed-range
+   capacity, loader/BootInfo reclamation, reserved-range exclusion and the
+   i686 4 GiB limit on all three boot paths. It reports free, reclaimable,
+   managed, handoff-owned and post-teardown-owned bytes. BootInfo and
+   LoaderReclaimable ranges become free only after identity-map teardown.
+   BIOS x86-64, BIOS i686 and UEFI steady-state Aunivra ownership measure
+   3,334,144, 3,309,568 and 3,330,048 bytes, respectively. Handoff-owned
+   bytes were 225,280, 184,320 and 245,760. BIOS QEMU used
+   32 MiB; OVMF UEFI used 64 MiB because the 32 MiB OVMF attempt produced no
+   kernel serial output. That UEFI map classified 46,305,280 bytes as
+   LoaderReclaimable and returned 46,342,144 bytes including boot metadata
+   after handoff. This temporary firmware/loader footprint is reported
+   separately from Aunivra's retained ownership. Physical-machine validation
+   and whether other firmware boots within 32 MiB remain unverified.
 4. **Define and verify virtual-memory ownership.** Add page-table operations
    to create/destroy an address space, map/unmap pages and change permissions.
    Keep kernel mappings supervisor-only and consistently mapped in every
@@ -913,16 +924,15 @@ section, tested BIOS/UEFI targets, commands and observed outcomes, artifact
 sizes, memory measurements, and known exclusions. A successful compile alone
 does not close a gate. As of 2026-11-19, the repository has no user
 address-space implementation, ring-3 entry/syscall path, boot-media block
-reader in the kernel, or filesystem. The physical allocator still lacks the
-edge-case tests listed above. Therefore Milestone 11 is not ready.
+reader in the kernel, or filesystem. Therefore Milestone 11 is not ready.
 
 ### Decisions to defer until relevant
 
 - Exact firmware image versions and whether development images are downloaded or locally supplied: settle in Milestone 0 and document hashes/URLs or expected paths.
 - Back-buffer and write-combining strategy: settle before adding frequently updated console output.
-- Allocator design: the initial boot-map page allocator now supports explicit
-  page allocation and boot-metadata reclamation. Complete its ownership review
-  and edge-case tests before relying on it for broader kernel subsystems.
+- Allocator design: the physical page allocator's QEMU acceptance fixtures and
+  ownership limits are recorded under Milestone 7. Extend its ownership model
+  as user address spaces and process teardown are implemented.
 - Interrupt controller, timer, keyboard, and storage implementations: decide in their milestones based on the supported hardware matrix, keeping capability detection and fallback behavior explicit.
 - Secure Boot support: out of scope for the initial milestones; decide separately before making any claim of UEFI Secure Boot compatibility.
 

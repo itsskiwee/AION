@@ -1,6 +1,6 @@
 # Aunivra milestone audit
 
-19 November 2026. This batch audited the working tree based on source revision `641cff8` plus the uncommitted changes present at run time. Builds and QEMU tests used the repository's `target` and `build` directories. Physical hardware was outside this run.
+19 November 2026. The Milestone 7 closure check extends the source state from commit `e9e204b` with the allocator, ownership-reporting and test changes documented below. Builds and QEMU tests used the repository's `target` and `build` directories. Physical hardware was outside this run.
 
 ## Milestone checklist
 
@@ -12,15 +12,15 @@
 | 3 · i686 | **Complete for QEMU bring-up.** The custom soft-float target, two-level paging, shared handoff and CPUID-selected path are verified with the Pentium II model. Physical machines remain untested. |
 | 4 · Initial framebuffer console | **Complete for GOP/VBE initial console scope.** 8×16 font, framebuffer bounds checks, scrolling and serial output are verified. VGA text fallback, 16-bit pixel formats, back buffer, dirty-region copies and write combining remain outside this milestone's delivered scope. |
 | 5 · Hybrid boot image | **Complete for raw disk/USB image scope.** The 15 MiB MBR disk image contains BIOS payloads and a FAT16 EFI partition with the fallback loader and has booted in both QEMU firmware paths. Physical USB boot is unverified. El Torito optical boot is a separate future format. |
-| 6 · Handoff memory accounting | **Complete for tracked handoff allocations.** Handoff and post-teardown live-allocation reporting are measured. BIOS low-memory scratch and loader areas remain conservatively reserved. The current UEFI path reclaims 36 KiB of boot metadata; BIOS reclaimed zero bytes in this run. Peak RAM and steady-state budget acceptance remain unverified. |
-| 7 · Physical page allocation | **Initial implementation, smoke-verified; acceptance remains open.** The kernel builds free ranges from usable memory, reclaims UEFI boot metadata after teardown, allocates and frees a page on all three boot paths, and limits i686 pages to 4 GiB. Dedicated tests for overflow, overlap, exhaustion, and addressability boundaries, plus broader reservation/reclamation review, remain. |
+| 6 · Handoff memory accounting | **Complete for tracked handoff allocations.** Handoff and post-teardown live-allocation reporting are measured. BIOS low-memory scratch and loader areas remain conservatively reserved. The current UEFI allocator returns 36 KiB of BootInfo/map backing plus the classified LoaderReclaimable ranges after teardown; BIOS reported no eligible ranges to reclaim. See the Milestone 7 record for the budget measurement. |
+| 7 · Physical page allocation | **Complete for allocator correctness and steady-state ownership in the tested QEMU scope.** Dedicated fixtures cover overflow, alignment, overlap, exhaustion, invalid/double frees, fragmentation, range capacity, reserved-range exclusion, delayed BootInfo/LoaderReclaimable reclamation, and the i686 4 GiB limit. Kernel-owned steady-state memory is below 3.2 MiB on all three paths. Physical-machine validation and UEFI firmware behavior below 64 MiB remain unverified. |
 | 8 · Exceptions, interrupts and timer | **Verified in QEMU for single-CPU xAPIC routing and BIOS PIC fallback.** ACPI MADT routing survives identity-map teardown. #UD, #GP error-code, and stack-induced #DF frames are checked on BIOS x86-64, BIOS i686, and UEFI. Timer delivery/EOI, unexpected vector 0x23, and spurious interrupt returns are exercised on those paths. Both BIOS CPU paths also pass with ACPI disabled and the 8259 PIC selected. Physical hardware and UEFI PIC fallback remain unverified. |
 | 9 · Input and events | **Verified for standard PS/2 devices in QEMU.** IRQ1 keyboard and IRQ12 relative pointer events share a bounded FIFO. The suite checks idle wakeup, keyboard errors, overflow and recovery, mouse movement and button changes on all three boot paths, plus boot without an 8042. USB and physical hardware remain untested. |
 | 10 · Framebuffer graphics | **Complete for the specified 24/32-bit GOP/VBE scope.** The kernel allocates 768 tracked pages for a 1024×768 RGB back buffer, maps it before identity teardown, and flushes a clipped dirty bounding rectangle without reading video memory. QEMU fixture checks cover pixels, fills, bitmaps, edge clipping, all four RGB/BGR layouts, scrolling, BIOS VBE x86-64/i686 and UEFI GOP. 16-bit VBE, VGA text fallback, write combining and physical-machine coverage remain deferred. |
 | 11 · User processes and files | Blocked by the readiness gate. Besides milestones 7–10, the project needs checked address-space ownership and user copies, a TSS and privilege transition, syscall and user-fault handling, and a specified read-only boot-media block/file path with user ELF validation. Verify one isolated program through output, exit and fault recovery. |
 | 12 · Graphical shell | Pending milestone 11. Run the shell in user mode, connect pointer and keyboard focus, support a movable window and controls, and demonstrate launch and exit of one user application. |
 
-Milestones 0–6 and 10 are complete within these stated boundaries. Milestone 7 has the limited status described above, and Milestones 8–9 are verified within the QEMU limits above. Later work includes USB keyboard and mouse, storage drivers beyond the boot device, and physical validation across the hardware matrix.
+Milestones 0–10 are complete within these stated boundaries. Milestones 7–9 are verified within the QEMU limits above. Later work includes USB keyboard and mouse, storage drivers beyond the boot device, and physical validation across the hardware matrix.
 
 ## Verification results
 
@@ -28,11 +28,39 @@ Milestones 0–6 and 10 are complete within these stated boundaries. Milestone 7
 - `python scripts/check-boot.py` passed on QEMU TCG with a 64 MiB translation cache: SeaBIOS `pc`, 32 MiB, `max` and `pentium2`; OVMF `q35`, 128 MiB. The suite confirmed `INTERRUPT_CONTROLLER=APIC`, timer ticks and repeated heartbeats (confirming continued delivery after EOI), keyboard/mouse delivery, and idle wakeup on all three paths.
 - The suite's exception fixtures reported #UD vector 6 with a zero error slot, #GP vector 13 with selector error code `0x28`, and #DF vector 8 after inducing a fault while stacking #PF. The double-fault frame's IP was reported on both x64 and i686. The unexpected vector 0x23 fixture reported its actual vector and error slot on all three paths. APIC spurious-vector return was exercised on the APIC paths; PIC IRQ7/IRQ15 spurious returns were exercised in fallback mode.
 - With ACPI disabled, both BIOS CPU paths selected `INTERRUPT_CONTROLLER=PIC`; each passed timer heartbeat and the same input/spurious-interrupt fixture. UEFI PIC fallback and physical hardware were not tested.
-- The page allocator initialized from each handoff map and passed one allocate/free smoke cycle on BIOS x86-64, BIOS i686, and UEFI. UEFI also returned 36 KiB of boot metadata to its free ranges. This does not verify allocator edge cases or full RAM ownership.
+- `python scripts/check-allocator.py` passed the allocator fixture and ownership checks on BIOS x86-64 and i686 at 32 MiB, and UEFI at 64 MiB. The OVMF 32 MiB attempt produced no kernel serial output. Allocator cases include arithmetic overflow, inward alignment, sorted/non-overlapping map validation across all types, upper bounds and exhaustion, invalid/double frees, split/rejoin, range capacity, reserved exclusion, delayed reclamation and i686 address clipping. `cargo fmt --all -- --check` and release Clippy with `-D warnings` passed for x86-64 and i686 with the fixture enabled.
 - The remaining `check-boot.py` cases passed: BIOS without an 8042, BIOS without COM1, E820 exact/overflow, and invalid BIOS stage-2/kernel reads.
 - The earlier `build/check-scancodes-before.log` failure was the lowercase `c` framebuffer assertion after the idle-edge sequence. The idle/STI handoff itself completed; the failure came from Print Screen's extended fake Shift bytes changing decoder Shift state. The updated decoder ignores those bytes. The full suite passed, and the idle-edge plus scan-code path passed once more on each of the three boot paths.
 - The first suite launch could not start QEMU because its default 1 GiB TCG cache exceeded this Windows host's paging-file limit. The test runner now requests `-accel tcg,tb-size=64`; the complete suite then passed.
 - `scripts/check-invalid-elf.ps1` passed all 12 missing, malformed, truncated, oversized, and invalid-kernel fixtures. The UEFI panic fixture printed `AUNIVRA: PANIC` and exited QEMU with code 5. The normal release build was restored afterward.
+
+## Milestone 7 closure · Physical page allocation (2026-11-19)
+
+- The allocator accepts only page-aligned interiors of validated usable ranges.
+  It rejects arithmetic overflow, eligible-range overlap and range-table
+  exhaustion. Firmware-reserved, framebuffer/device, kernel, stack and active
+  loader page-table ranges are not inserted as usable. The boot map is already
+  checked for overlap across every type before allocator initialization.
+- BootInfo and UEFI LoaderReclaimable ranges are held pending. The kernel
+  removes the identity map before returning those ranges; boot-info and memory
+  map contents are not read afterward. BIOS QEMU maps did not expose any
+  LoaderReclaimable ranges. The fixtures verify the range is unavailable before
+  the reclaim call and allocatable afterward.
+- `python scripts/check-allocator.py` rebuilt the fixture image and passed on
+  SeaBIOS x86-64 (`max`, 32 MiB), SeaBIOS i686 (`pentium2`, 32 MiB), and OVMF
+  UEFI (64 MiB). Measured handoff-owned bytes were 221,184, 184,320 and
+  225,280, 184,320 and 245,760. Steady-state owned bytes were 3,334,144,
+  3,309,568 and 3,330,048, all under the 32 MiB Aunivra ownership budget.
+- UEFI classified 46,305,280 bytes as LoaderReclaimable and returned 46,342,144
+  bytes after handoff (including 36 KiB of BootInfo/memory-map backing).
+  These temporary firmware/loader pages are reported separately from retained
+  Aunivra ownership. The OVMF 32 MiB attempt timed out without kernel serial
+  output, so the test does not show that this firmware can boot at 32 MiB; a
+  different OVMF build or physical UEFI firmware may behave differently.
+- This closes allocator correctness and the steady-state Aunivra memory-budget
+  gate for the tested QEMU configurations. Physical hardware, the firmware
+  transient footprint as a whole, and UEFI boot below 64 MiB remain outside the
+  verified result.
 
 | Release artifact | Bytes |
 |---|---:|
@@ -52,7 +80,7 @@ Milestones 0–6 and 10 are complete within these stated boundaries. Milestone 7
 | BIOS i686 (`pentium2`) | 152 KiB | 132 KiB | 0 |
 | UEFI x86-64 | 212 KiB | 148 KiB | 36 KiB |
 
-These figures cover the allocations identified by the serial accounting. The APIC mapping adds live page-table space, and UEFI reclaimed 36 KiB of boot metadata in this run. Peak boot RAM, TSC timings and a steady-state budget with reclamation remain unverified.
+These figures cover the allocations identified by the serial accounting at that audit point. The APIC mapping adds live page-table space. Later allocator ownership and memory-budget results are recorded in the Milestone 7 closure section below. TSC timings remain unverified.
 The table above predates Milestone 10's 3 MiB runtime buffer; the current
 `GRAPHICS_MEMORY` and `MEMORY_AFTER_TEARDOWN` lines below include it.
 
@@ -122,6 +150,7 @@ From the repository root in PowerShell, configure OVMF as above and build the fi
 
 ```powershell
 cargo fmt --all -- --check
+python scripts/check-allocator.py
 .\scripts\build-hybrid.ps1 -TestInput
 .\scripts\build-hybrid.ps1 -TestException
 .\scripts\build-hybrid.ps1 -TestExceptionError
@@ -143,4 +172,4 @@ $LASTEXITCODE
 .\scripts\build.ps1
 ```
 
-For each open milestone, record the source revision, commands, firmware/CPU/RAM settings, serial or framebuffer evidence, artifact sizes, memory measurements and exclusions in the implementation plan. Close the interrupt and input gaps and verify physical memory ownership before backing the framebuffer with allocated pages. Finish the remaining user-process readiness gates before starting milestone 11.
+For each open milestone, record the source revision, commands, firmware/CPU/RAM settings, serial or framebuffer evidence, artifact sizes, memory measurements and exclusions in the implementation plan. Milestone 7 ownership checks are recorded above; the remaining readiness work is the user-process gate before Milestone 11.

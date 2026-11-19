@@ -15,11 +15,22 @@ static mut TICKS: u64 = 0;
 
 pub fn ticks() -> u64 {
     // SAFETY: callers run on the boot CPU; disabling interrupts excludes the
-    // timer handler while it updates the counter.
+    // timer handler while it updates the counter. Restore the caller's IF
+    // state so this remains safe inside handlers and during setup.
     unsafe {
+        #[cfg(target_arch = "x86_64")]
+        let interrupt_flag: u64;
+        #[cfg(target_arch = "x86")]
+        let interrupt_flag: u32;
+        #[cfg(target_arch = "x86_64")]
+        core::arch::asm!("pushfq", "pop {}", out(reg) interrupt_flag, options(preserves_flags));
+        #[cfg(target_arch = "x86")]
+        core::arch::asm!("pushfd", "pop {}", out(reg) interrupt_flag, options(preserves_flags));
         core::arch::asm!("cli", options(nostack));
         let ticks = TICKS;
-        core::arch::asm!("sti", options(nostack));
+        if interrupt_flag & (1 << 9) != 0 {
+            core::arch::asm!("sti", options(nostack));
+        }
         ticks
     }
 }

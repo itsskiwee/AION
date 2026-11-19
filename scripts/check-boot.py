@@ -18,7 +18,7 @@ FONT = (ROOT / "crates/kernel/src/font8x16.bin").read_bytes()
 
 class Machine:
     def __init__(self, mode, image, log, qemu, ovmf, *, debugger=False, serial=True,
-                 no_8042=False, no_acpi=False):
+                 no_8042=False, no_acpi=False, memory_mb=None):
         self.log = BUILD / f"{log}.log"
         self.log.unlink(missing_ok=True)
         address = self.free_address()
@@ -29,11 +29,11 @@ class Machine:
         else:
             debug_args = []
         firmware = (
-            ["-machine", "q35", "-m", "128", "-drive",
+            ["-machine", "q35", "-m", str(memory_mb or 128), "-drive",
              f"if=pflash,format=raw,readonly=on,file={ovmf}"]
             if mode == "uefi"
             else ["-machine", "pc" + (",i8042=off" if no_8042 else ""),
-                  "-cpu", mode, "-m", "32", "-boot", "c"]
+                  "-cpu", mode, "-m", str(memory_mb or 32), "-boot", "c"]
         )
         if no_acpi:
             firmware[1] += ",acpi=off"

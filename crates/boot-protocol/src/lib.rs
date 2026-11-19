@@ -71,6 +71,34 @@ pub struct BootInfo {
     pub memory_map_bytes: u64,
 }
 
+// BIOS stage 2 writes this structure directly in assembly. Keep these
+// protocol offsets checked so field changes cannot silently break BIOS boot.
+const _: () = {
+    assert!(core::mem::offset_of!(BootInfo, magic) == 0x00);
+    assert!(core::mem::offset_of!(BootInfo, version) == 0x08);
+    assert!(core::mem::offset_of!(BootInfo, structure_size) == 0x0c);
+    assert!(core::mem::offset_of!(BootInfo, memory_map_physical) == 0x10);
+    assert!(core::mem::offset_of!(BootInfo, memory_map_count) == 0x18);
+    assert!(core::mem::offset_of!(BootInfo, kernel_physical_base) == 0x20);
+    assert!(core::mem::offset_of!(BootInfo, kernel_virtual_base) == 0x28);
+    assert!(core::mem::offset_of!(BootInfo, kernel_size) == 0x30);
+    assert!(core::mem::offset_of!(BootInfo, stack_virtual_base) == 0x38);
+    assert!(core::mem::offset_of!(BootInfo, stack_size) == 0x40);
+    assert!(core::mem::offset_of!(BootInfo, acpi_rsdp_physical) == 0x48);
+    assert!(core::mem::offset_of!(BootInfo, framebuffer_physical) == 0x50);
+    assert!(core::mem::offset_of!(BootInfo, framebuffer_size) == 0x58);
+    assert!(core::mem::offset_of!(BootInfo, framebuffer_width) == 0x60);
+    assert!(core::mem::offset_of!(BootInfo, framebuffer_height) == 0x64);
+    assert!(core::mem::offset_of!(BootInfo, framebuffer_pitch) == 0x68);
+    assert!(core::mem::offset_of!(BootInfo, framebuffer_format) == 0x6c);
+    assert!(core::mem::offset_of!(BootInfo, page_table_root_physical) == 0x70);
+    assert!(core::mem::offset_of!(BootInfo, framebuffer_virtual_base) == 0x78);
+    assert!(core::mem::offset_of!(BootInfo, page_table_bytes) == 0x80);
+    assert!(core::mem::offset_of!(BootInfo, boot_info_bytes) == 0x88);
+    assert!(core::mem::offset_of!(BootInfo, memory_map_bytes) == 0x90);
+    assert!(core::mem::size_of::<BootInfo>() == 0x98);
+};
+
 impl BootInfo {
     pub const fn new() -> Self {
         Self {

@@ -4,7 +4,7 @@ A small x86 operating system written in Rust. The implementation plan and boot c
 
 ## Current stage
 
-Milestones 0–6 and 10 are complete for their documented scope. Milestones 7–9 have the implementation and QEMU verification status recorded in [the milestone audit](implementation/milestone-audit.md); full allocator edge-case coverage and physical-machine testing remain open.
+Milestones 0–10 are complete for their documented QEMU scope. Milestones 7–9 have the implementation and verification limits recorded in [the milestone audit](implementation/milestone-audit.md); physical-machine testing and the UEFI firmware's behavior below 64 MiB remain unverified.
 
 The current 15 MiB raw MBR disk image boots through BIOS or UEFI. BIOS selects x86-64 or i686 using CPUID; UEFI loads the fallback EFI application from the FAT16 EFI System Partition. The kernel routes the PIT timer and PS/2 input through the Local APIC and IOAPIC discovered via ACPI, with an 8259 PIC fallback. Keyboard events use IRQ1 and mouse events use IRQ12. A 15-event FIFO delivers key presses, releases, relative pointer movement and button state to the main loop. The CPU sleeps when the queue is empty.
 
@@ -14,7 +14,7 @@ The console renders through a 1024×768, 32-bit RAM back buffer allocated from t
 
 The 3 MiB graphics buffer uses 768 allocator-owned pages; its page-table pages are included in the live page-table total. `GRAPHICS_MEMORY` and `MEMORY_AFTER_TEARDOWN` report the buffer, live allocation, and total kernel-owned memory. QEMU verification covers BIOS x86-64, BIOS i686, and UEFI at their selected 24-bit and 32-bit modes.
 
-The physical page allocator now tracks live allocations and rejects double frees. The 3 MiB framebuffer buffer is allocated from it on all graphics-capable boot paths. Allocator edge-case coverage and peak-RAM acceptance remain open. See [the audit](implementation/milestone-audit.md) for interrupt-controller and exception verification.
+The physical page allocator tracks live allocations and rejects double frees. Its QEMU fixtures cover range validation, exhaustion, fragmentation, reclamation, and i686 address limits. Kernel-owned memory measures about 3.2 MiB on BIOS x86-64, BIOS i686, and UEFI. UEFI testing used 64 MiB because this OVMF setup produced no kernel serial output at 32 MiB; its roughly 44 MiB of boot-services memory was reclaimed after handoff and is reported separately. Physical-machine testing remains open. See [the audit](implementation/milestone-audit.md) for details.
 
 ## Build
 

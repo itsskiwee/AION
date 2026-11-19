@@ -10,6 +10,10 @@ const PHYSICAL_LIMIT: u64 = 1u64 << 32;
 #[cfg(target_arch = "x86_64")]
 // Intel SDM Vol. 3A, 4.5: physical addresses are at most 52 bits wide.
 const PHYSICAL_LIMIT: u64 = 1u64 << 52;
+pub const PHYSICAL_ADDRESS_LIMIT: u64 = PHYSICAL_LIMIT;
+
+#[cfg(feature = "test-allocator")]
+static mut TEST_ALLOCATOR: PageAllocator = PageAllocator::new();
 
 #[derive(Clone, Copy, Default)]
 struct Range {
@@ -24,8 +28,8 @@ pub struct PageAllocator {
     managed_count: usize,
     allocated: [Range; MAX_RANGES],
     allocated_count: usize,
-    boot_info: [Range; MAX_RANGES],
-    boot_info_count: usize,
+    reclaimable: [Range; MAX_RANGES],
+    reclaimable_count: usize,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -43,8 +47,8 @@ impl PageAllocator {
             managed_count: 0,
             allocated: [Range { start: 0, end: 0 }; MAX_RANGES],
             allocated_count: 0,
-            boot_info: [Range { start: 0, end: 0 }; MAX_RANGES],
-            boot_info_count: 0,
+            reclaimable: [Range { start: 0, end: 0 }; MAX_RANGES],
+            reclaimable_count: 0,
         }
     }
 
@@ -52,13 +56,20 @@ impl PageAllocator {
         self.free_count = 0;
         self.managed_count = 0;
         self.allocated_count = 0;
-        self.boot_info_count = 0;
+        self.reclaimable_count = 0;
+        let mut previous_end = None;
         for region in regions {
-            let end = region
+            let region_end = region
                 .physical_base
                 .checked_add(region.length)
-                .ok_or(Error::InvalidPage)?
-                .min(PHYSICAL_LIMIT);
+                .ok_or(Error::InvalidPage)?;
+            if region.length == 0
+                || previous_end.is_some_and(|previous| region.physical_base < previous)
+            {
+                return Err(Error::InvalidPage);
+            }
+            previous_end = Some(region_end);
+            let end = region_end.min(PHYSICAL_LIMIT);
             if region.physical_base >= PHYSICAL_LIMIT {
                 continue;
             }
@@ -76,13 +87,15 @@ impl PageAllocator {
                     self.push_managed(Range { start, end })?;
                     self.push_free(Range { start, end })?;
                 }
-                kind if kind == MemoryType::BootInfo as u32 => {
+                kind if kind == MemoryType::BootInfo as u32
+                    || kind == MemoryType::LoaderReclaimable as u32 =>
+                {
                     self.push_managed(Range { start, end })?;
-                    if self.boot_info_count == MAX_RANGES {
+                    if self.reclaimable_count == MAX_RANGES {
                         return Err(Error::RangeCapacity);
                     }
-                    self.boot_info[self.boot_info_count] = Range { start, end };
-                    self.boot_info_count += 1;
+                    self.reclaimable[self.reclaimable_count] = Range { start, end };
+                    self.reclaimable_count += 1;
                 }
                 _ => {}
             }
@@ -90,21 +103,24 @@ impl PageAllocator {
         Ok(())
     }
 
-    pub fn reclaim_boot_info(&mut self) -> Result<u64, Error> {
+    /// Return handoff metadata and loader-only memory after the identity map
+    /// and every loader reference have been removed.
+    pub fn reclaim_boot_memory(&mut self) -> Result<u64, Error> {
         let mut reclaimed = 0u64;
-        for index in 0..self.boot_info_count {
-            let range = self.boot_info[index];
+        for index in 0..self.reclaimable_count {
+            let range = self.reclaimable[index];
             self.push_free(range)?;
             reclaimed = reclaimed
                 .checked_add(range.end - range.start)
                 .ok_or(Error::InvalidPage)?;
         }
-        self.boot_info_count = 0;
+        self.reclaimable_count = 0;
         Ok(reclaimed)
     }
 
+    /// Allocate a page whose exclusive end does not exceed `max_address`.
     pub fn allocate_page(&mut self, max_address: u64) -> Option<u64> {
-        let range = self.free.first()?;
+        let range = self.free[..self.free_count].first()?;
         let address = range.start;
         let next = address.checked_add(PAGE_SIZE)?;
         if next > max_address {
@@ -175,13 +191,60 @@ impl PageAllocator {
             .sum()
     }
 
+    pub fn managed_bytes(&self) -> u64 {
+        self.managed[..self.managed_count]
+            .iter()
+            .map(|range| range.end - range.start)
+            .sum()
+    }
+
+    pub fn reclaimable_bytes(&self) -> u64 {
+        self.reclaimable[..self.reclaimable_count]
+            .iter()
+            .map(|range| range.end - range.start)
+            .sum()
+    }
+
     fn push_managed(&mut self, range: Range) -> Result<(), Error> {
+        let mut index = 0;
+        while index < self.managed_count && self.managed[index].start < range.start {
+            index += 1;
+        }
+        if (index > 0 && self.managed[index - 1].end > range.start)
+            || (index < self.managed_count && range.end > self.managed[index].start)
+        {
+            return Err(Error::InvalidPage);
+        }
+        if index > 0 && self.managed[index - 1].end == range.start {
+            self.managed[index - 1].end = range.end;
+            if index < self.managed_count
+                && self.managed[index - 1].end == self.managed[index].start
+            {
+                self.managed[index - 1].end = self.managed[index].end;
+                self.remove_managed(index);
+            }
+            return Ok(());
+        }
+        if index < self.managed_count && range.end == self.managed[index].start {
+            self.managed[index].start = range.start;
+            return Ok(());
+        }
         if self.managed_count == MAX_RANGES {
             return Err(Error::RangeCapacity);
         }
-        self.managed[self.managed_count] = range;
+        for current in (index..self.managed_count).rev() {
+            self.managed[current + 1] = self.managed[current];
+        }
+        self.managed[index] = range;
         self.managed_count += 1;
         Ok(())
+    }
+
+    fn remove_managed(&mut self, index: usize) {
+        for current in index..self.managed_count - 1 {
+            self.managed[current] = self.managed[current + 1];
+        }
+        self.managed_count -= 1;
     }
 
     fn push_allocated(&mut self, range: Range) -> Result<(), Error> {
@@ -264,5 +327,169 @@ impl PageAllocator {
             self.free[current] = self.free[current + 1];
         }
         self.free_count -= 1;
+    }
+}
+
+#[cfg(feature = "test-allocator")]
+pub fn self_test() -> Result<(), u8> {
+    // SAFETY: this fixture is called once by the boot CPU before interrupts
+    // are enabled and uses storage separate from the production allocator.
+    let allocator = unsafe { &mut *core::ptr::addr_of_mut!(TEST_ALLOCATOR) };
+
+    // Unaligned usable extents are rounded inward, never outward.
+    if allocator
+        .initialize(&[region(0x1003, 0x2fff, MemoryType::Usable)])
+        .is_err()
+        || allocator.free_bytes() != 2 * PAGE_SIZE
+        || allocator.allocate_page(0x4000) != Some(0x2000)
+        || allocator.allocate_page(0x4000) != Some(0x3000)
+        || allocator.allocate_page(0x4000).is_some()
+    {
+        return Err(1);
+    }
+
+    // Reject arithmetic overflow and overlapping allocatable/reclaimable maps.
+    if allocator.initialize(&[region(u64::MAX - 0x7ff, PAGE_SIZE, MemoryType::Usable)])
+        != Err(Error::InvalidPage)
+    {
+        return Err(2);
+    }
+    if allocator.initialize(&[
+        region(0x1000, 3 * PAGE_SIZE, MemoryType::Usable),
+        region(0x2000, PAGE_SIZE, MemoryType::LoaderReclaimable),
+    ]) != Err(Error::InvalidPage)
+    {
+        return Err(3);
+    }
+    if allocator.initialize(&[
+        region(0x1000, 3 * PAGE_SIZE, MemoryType::Usable),
+        region(0x2000, PAGE_SIZE, MemoryType::Reserved),
+    ]) != Err(Error::InvalidPage)
+    {
+        return Err(14);
+    }
+    if allocator.initialize(&[
+        region(0x3000, PAGE_SIZE, MemoryType::Usable),
+        region(0x1000, PAGE_SIZE, MemoryType::Reserved),
+    ]) != Err(Error::InvalidPage)
+    {
+        return Err(15);
+    }
+
+    // Exhaustion, upper-address bound, unaligned/foreign/double frees, and
+    // splitting/rejoining an allocated run are all covered on the real code.
+    if allocator
+        .initialize(&[region(0x1000, 3 * PAGE_SIZE, MemoryType::Usable)])
+        .is_err()
+    {
+        return Err(4);
+    }
+    let Some(first) = allocator.allocate_page(0x2000) else {
+        return Err(5);
+    };
+    if first != 0x1000
+        || allocator.allocate_page(0x2000).is_some()
+        || allocator.free_page(first + 1) != Err(Error::InvalidPage)
+        || allocator.free_page(0x9000) != Err(Error::InvalidPage)
+        || allocator.free_page(first).is_err()
+        || allocator.free_page(first) != Err(Error::InvalidPage)
+    {
+        return Err(6);
+    }
+    if allocator
+        .initialize(&[region(0x1000, 3 * PAGE_SIZE, MemoryType::Usable)])
+        .is_err()
+    {
+        return Err(7);
+    }
+    let (Some(a), Some(b), Some(c)) = (
+        allocator.allocate_page(0x4000),
+        allocator.allocate_page(0x4000),
+        allocator.allocate_page(0x4000),
+    ) else {
+        return Err(8);
+    };
+    if [a, b, c] != [0x1000, 0x2000, 0x3000]
+        || allocator.free_page(b).is_err()
+        || allocator.allocated_bytes() != 2 * PAGE_SIZE
+        || allocator.free_bytes() != PAGE_SIZE
+        || allocator.allocate_page(0x4000) != Some(b)
+    {
+        return Err(9);
+    }
+
+    // Firmware-reserved memory never enters the free list. Boot metadata and
+    // loader-only pages remain unavailable until the explicit post-teardown
+    // reclamation call.
+    if allocator
+        .initialize(&[
+            region(0x1000, 2 * PAGE_SIZE, MemoryType::Usable),
+            region(0x5000, PAGE_SIZE, MemoryType::BootInfo),
+            region(0x7000, 2 * PAGE_SIZE, MemoryType::LoaderReclaimable),
+            region(0x9000, 2 * PAGE_SIZE, MemoryType::Reserved),
+            region(0xb000, PAGE_SIZE, MemoryType::KernelImage),
+            region(0xc000, PAGE_SIZE, MemoryType::KernelStack),
+            region(0xd000, PAGE_SIZE, MemoryType::Framebuffer),
+            region(0xe000, PAGE_SIZE, MemoryType::AcpiNvs),
+            region(0xf000, PAGE_SIZE, MemoryType::AcpiReclaimable),
+            region(0x10000, PAGE_SIZE, MemoryType::BadMemory),
+        ])
+        .is_err()
+        || allocator.free_bytes() != 2 * PAGE_SIZE
+        || allocator.reclaim_boot_memory() != Ok(3 * PAGE_SIZE)
+        || allocator.free_bytes() != 5 * PAGE_SIZE
+    {
+        return Err(10);
+    }
+    for expected in [0x1000, 0x2000, 0x5000, 0x7000, 0x8000] {
+        if allocator.allocate_page(u64::MAX) != Some(expected) {
+            return Err(11);
+        }
+    }
+    if allocator.free_bytes() != 0 {
+        return Err(20);
+    }
+    if allocator.allocate_page(u64::MAX).is_some() {
+        return Err(21);
+    }
+
+    // Clip at the architecture's physical address limit (4 GiB on i686).
+    if allocator
+        .initialize(&[region(
+            PHYSICAL_LIMIT - PAGE_SIZE,
+            2 * PAGE_SIZE,
+            MemoryType::Usable,
+        )])
+        .is_err()
+        || allocator.allocate_page(PHYSICAL_LIMIT - 1).is_some()
+        || allocator.allocate_page(PHYSICAL_LIMIT) != Some(PHYSICAL_LIMIT - PAGE_SIZE)
+        || allocator.allocate_page(PHYSICAL_LIMIT).is_some()
+    {
+        return Err(13);
+    }
+
+    // A fragmented map larger than the fixed range table must fail cleanly.
+    let mut fragmented = [MemoryRegion::default(); MAX_RANGES + 1];
+    for (index, item) in fragmented.iter_mut().enumerate() {
+        *item = region(
+            (index as u64 * 2 + 1) * PAGE_SIZE,
+            PAGE_SIZE,
+            MemoryType::Usable,
+        );
+    }
+    if allocator.initialize(&fragmented) == Err(Error::RangeCapacity) {
+        Ok(())
+    } else {
+        Err(16)
+    }
+}
+
+#[cfg(feature = "test-allocator")]
+fn region(base: u64, length: u64, kind: MemoryType) -> MemoryRegion {
+    MemoryRegion {
+        physical_base: base,
+        length,
+        kind: kind as u32,
+        attributes: 0,
     }
 }

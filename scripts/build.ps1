@@ -1,4 +1,4 @@
-param([switch]$TestPanic, [switch]$TestException, [switch]$TestExceptionError, [switch]$TestDoubleFault, [switch]$TestUnexpectedIrq, [switch]$TestInput, [switch]$TestGraphics)
+param([switch]$TestPanic, [switch]$TestException, [switch]$TestExceptionError, [switch]$TestDoubleFault, [switch]$TestUnexpectedIrq, [switch]$TestInput, [switch]$TestGraphics, [switch]$TestAllocator)
 $ErrorActionPreference = 'Stop'
 
 $repo = Split-Path -Parent $PSScriptRoot
@@ -12,6 +12,7 @@ if ($TestDoubleFault) { $kernelArgs += @('--features', 'test-double-fault') }
 if ($TestUnexpectedIrq) { $kernelArgs += @('--features', 'test-unexpected-irq') }
 if ($TestInput) { $kernelArgs += @('--features', 'test-input') }
 if ($TestGraphics) { $kernelArgs += @('--features', 'test-graphics') }
+if ($TestAllocator) { $kernelArgs += @('--features', 'test-allocator') }
 & cargo @kernelArgs -- -C relocation-model=static -C link-arg=-Tcrates/kernel/linker.ld
 if ($LASTEXITCODE -ne 0) { throw 'Kernel build failed.' }
 cargo build --release -p aunivra-loader-uefi --target x86_64-unknown-uefi
