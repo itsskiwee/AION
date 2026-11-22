@@ -98,6 +98,8 @@ def make_fat16(files: dict[str, bytes], total_sectors: int) -> bytes:
     root.children.extend([efi, aunivra])
     efi_boot.children.append(Node("BOOTX64.EFI", files["EFI/BOOT/BOOTX64.EFI"]))
     aunivra.children.append(Node("KERNEL64.ELF", files["AUNIVRA/KERNEL64.ELF"]))
+    if "AUNIVRA/INIT.ELF" in files:
+        aunivra.children.append(Node("INIT.ELF", files["AUNIVRA/INIT.ELF"]))
 
     def allocate(node: Node):
         nonlocal next_cluster
@@ -180,6 +182,8 @@ def main():
     parser.add_argument("--kernel32", type=Path, required=True)
     parser.add_argument("--uefi-loader", type=Path, required=True)
     parser.add_argument("--kernel-elf", type=Path, required=True)
+    parser.add_argument("--user-elf", type=Path)
+    parser.add_argument("--omit-user", action="store_true")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
 
@@ -226,10 +230,15 @@ def main():
     struct.pack_into("<II", partition_entry, 8, BIOS_PARTITION_LBA, FAT_PARTITION_SECTORS)
     image[446:462] = partition_entry
 
-    fat_volume = make_fat16({
+    fat_files = {
         "EFI/BOOT/BOOTX64.EFI": args.uefi_loader.read_bytes(),
         "AUNIVRA/KERNEL64.ELF": args.kernel_elf.read_bytes(),
-    }, FAT_PARTITION_SECTORS)
+    }
+    if args.user_elf and not args.omit_user:
+        fat_files["AUNIVRA/INIT.ELF"] = args.user_elf.read_bytes()
+    elif not args.omit_user:
+        raise ValueError("--user-elf is required unless --omit-user is set")
+    fat_volume = make_fat16(fat_files, FAT_PARTITION_SECTORS)
     partition_offset = BIOS_PARTITION_LBA * SECTOR
     image[partition_offset:partition_offset + len(fat_volume)] = fat_volume
 

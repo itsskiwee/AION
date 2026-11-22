@@ -5,6 +5,12 @@ use crate::emergency_stack;
 
 const CODE_SELECTOR: u16 = 8;
 const DATA_SELECTOR: u16 = 16;
+#[cfg(target_arch = "x86_64")]
+pub const USER_CODE_SELECTOR: u16 = 0x2b;
+#[cfg(target_arch = "x86_64")]
+pub const USER_DATA_SELECTOR: u16 = 0x33;
+#[cfg(target_arch = "x86_64")]
+const SYSCALL_VECTOR: usize = 0x80;
 const IRQ12_VECTOR: usize = 0x2c;
 const IRQ1_VECTOR: usize = 0x21;
 const IRQ0_VECTOR: usize = 0x20;
@@ -14,7 +20,20 @@ const CODE_DESCRIPTOR: u64 = 0x00af_9b00_0000_ffff;
 #[cfg(target_arch = "x86")]
 const CODE_DESCRIPTOR: u64 = 0x00cf_9b00_0000_ffff;
 // LTR sets the busy bit in the current TSS descriptor.
-static mut GDT: [u64; 5] = [0, CODE_DESCRIPTOR, 0x00cf_9300_0000_ffff, 0, 0];
+static mut GDT: [u64; 7] = [
+    0,
+    CODE_DESCRIPTOR,
+    0x00cf_9300_0000_ffff,
+    0,
+    0,
+    0x00af_fa00_0000_ffff,
+    0x00cf_f200_0000_ffff,
+];
+#[cfg(target_arch = "x86_64")]
+const _: () = {
+    assert!(USER_CODE_SELECTOR == 0x2b);
+    assert!(USER_DATA_SELECTOR == 0x33);
+};
 
 #[repr(C, packed)]
 struct TablePointer {
@@ -67,7 +86,7 @@ unsafe extern "C" {
 
 pub fn install() {
     let gdt = TablePointer {
-        limit: (size_of::<[u64; 5]>() - 1) as u16,
+        limit: (size_of::<[u64; 7]>() - 1) as u16,
         base: (&raw const GDT).addr(),
     };
     let idt = TablePointer {
@@ -91,6 +110,12 @@ pub fn install() {
                 _ => unexpected_interrupt as *const () as usize,
             };
             *gate = Gate::new(entry);
+        }
+        #[cfg(target_arch = "x86_64")]
+        {
+            let mut syscall_gate = Gate::new(crate::user_process::syscall_interrupt_address());
+            syscall_gate.flags = 0xee00; // Present DPL3 interrupt gate.
+            (*table)[SYSCALL_VECTOR] = syscall_gate;
         }
         let double_fault = &mut (*table)[8];
         #[cfg(target_arch = "x86_64")]
@@ -131,6 +156,11 @@ extern "C" fn kernel_exception(frame: *const usize) -> ! {
     #[cfg(target_arch = "x86_64")]
     let ip = unsafe { frame.add(2).read() };
 
+    #[cfg(target_arch = "x86_64")]
+    if unsafe { frame.add(3).read() } & 3 == 3 {
+        crate::user_process::user_exception(vector as u8, error as u64, ip as u64);
+    }
+
     super::serial_write(if vector >= 32 && vector != 256 {
         "AUNIVRA: UNEXPECTED_IRQ vector=0x"
     } else {
@@ -141,6 +171,15 @@ extern "C" fn kernel_exception(frame: *const usize) -> ! {
     super::serial_hex(error as u64);
     super::serial_write(" ip=0x");
     super::serial_hex(ip as u64);
+    #[cfg(target_arch = "x86_64")]
+    if vector == 14 {
+        let address: u64;
+        unsafe {
+            asm!("mov {}, cr2", out(reg) address, options(nomem, nostack, preserves_flags));
+        }
+        super::serial_write(" cr2=0x");
+        super::serial_hex(address);
+    }
     super::serial_write("\n");
     super::halt()
 }

@@ -84,6 +84,19 @@ pub unsafe fn load() {
     };
 }
 
+#[cfg(target_arch = "x86_64")]
+pub fn set_kernel_stack(stack_top: usize) {
+    // SAFETY: only the boot CPU updates RSP0, with interrupts disabled, just
+    // before entering or returning from the single cooperative user process.
+    unsafe {
+        (&raw mut CURRENT_TSS)
+            .cast::<u8>()
+            .add(4)
+            .cast::<usize>()
+            .write_unaligned(stack_top)
+    }
+}
+
 #[cfg(target_arch = "x86")]
 pub fn saved_instruction_pointer() -> usize {
     // A double-fault task switch saves EIP in the outgoing TSS.

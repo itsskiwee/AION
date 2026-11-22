@@ -1,4 +1,4 @@
-﻿# Aunivra
+# Aunivra
 
 A small x86 operating system written in Rust, built for learning OS internals and optimization.
 
@@ -180,7 +180,7 @@ Never assume either path exists.
 
 ## Roadmap
 
-Milestones 0–10 are complete for the scope recorded in [the milestone audit](milestone-audit.md). “Complete” denotes delivery and QEMU verification of each milestone's core objective; it does not imply physical-machine coverage or completion of deferred features listed below.
+Milestones 0–11 are complete for the scope recorded in [the milestone audit](milestone-audit.md). “Complete” denotes delivery and QEMU verification of each milestone's core objective; it does not imply physical-machine coverage or completion of deferred features listed below.
 
 0. **Milestone 0: repository foundation — complete.** Pinned toolchains, workspace, linker/target configuration, Windows scripts and size reporting are documented and available.
 1. **Milestone 1: x86-64 UEFI boot — complete.**
@@ -240,15 +240,18 @@ Milestones 0–10 are complete for the scope recorded in [the milestone audit](m
     - Add one back buffer and bounded dirty-region copies; include its RAM in
       the memory budget. Never read from framebuffer memory.
     - Verify drawing and scrolling under BIOS VBE and UEFI GOP.
-11. **Milestone 11: User processes and files.** This milestone is blocked until
-    every prerequisite in “User-process readiness gate” below is complete.
-    - Implement the first isolated ring-3 process with a dedicated address
-      space, kernel stack, exception-safe entry/return path and minimal syscall
-      ABI.
-    - Add read-only boot-media file access and load one validated ELF user
-      program.
-    - Verify syscall output/exit and user faults without corrupting the kernel.
-12. **Milestone 12: First graphical shell.**
+11. **Milestone 11: User processes and files — complete for the x86-64 QEMU
+    BIOS/UEFI scope.** The kernel loads one validated `AUNIVRA/INIT.ELF`, runs
+    it in an isolated ring-3 address space, handles bounded write and exit
+    syscalls, and reclaims its pages after exit or a user fault. BIOS reads the
+    FAT16 EFI partition through bounded primary-master ATA PIO; UEFI reads the
+    regular file through firmware before ExitBootServices and passes a bounded
+    copy in BootInfo. The ABI, ELF policy, limits and evidence are recorded in
+    [`milestone-11-readiness.md`](milestone-11-readiness.md). i686 continues to
+    boot the kernel without launching a user process.
+12. **Milestone 12: First graphical shell.** The ordered work list, existing
+    dependencies, suggested command set and owner decisions are in
+    [`milestone-12-graphical-shell.md`](milestone-12-graphical-shell.md).
     - Run the shell as a user process and render through the framebuffer
       graphics path.
     - Support a pointer, keyboard focus, one movable window, and a small set of
@@ -851,12 +854,10 @@ on BIOS x86-64, 152 and 132 KiB on BIOS i686, and 212 and 148 KiB on UEFI
 x86-64. The UEFI run reclaimed 36 KiB of boot metadata. Both BIOS runs
 reported zero reclaimed bytes.
 
-### User-process readiness gate
+### Milestone 11 implementation and dependency record
 
-Do not begin Milestone 11 implementation until every gate below has evidence
-recorded here. These are prerequisites, not optional scope for the first user
-program. Keep the first process single-tasked and cooperative; a scheduler,
-preemption, writable filesystems and multiple processes are not prerequisites.
+The dependency audit is closed for the first cooperative process. A scheduler,
+preemption, writable filesystems and multiple processes remain out of scope.
 
 1. **Milestone 8 interrupt safety — verified within the QEMU scope in the
    milestone audit.** It covers #UD/#GP frames, stack-induced #DF, ACPI xAPIC
@@ -887,55 +888,48 @@ preemption, writable filesystems and multiple processes are not prerequisites.
    after handoff. This temporary firmware/loader footprint is reported
    separately from Aunivra's retained ownership. Physical-machine validation
    and whether other firmware boots within 32 MiB remain unverified.
-4. **Define and verify virtual-memory ownership.** Add page-table operations
-   to create/destroy an address space, map/unmap pages and change permissions.
-   Keep kernel mappings supervisor-only and consistently mapped in every
-   process; user mappings must be user-accessible only where explicitly
-   requested, non-executable by default where NX exists, and unable to alias
-   kernel or device memory. Add checked user-range copy helpers. Verify
-   isolation, permission faults, teardown/reuse, and that a failed mapping
-   leaves no partially owned pages. Document behavior when NX is unavailable.
-5. **Define the privilege transition and minimal process contract.** Add the
-   required TSS/privilege stack state and a documented ring-3 entry/return
-   frame. Specify process states, owned resources, initial register state,
-   termination and cleanup. Define a small syscall ABI with a stable number
-   and argument convention, validated user pointers, and a deliberate unknown
-   syscall error. User exceptions terminate/report the process; kernel
-   exceptions remain fatal. Verify entry to ring 3, syscall return, user
-   divide/page faults, and recovery to the kernel loop. No context switching
-   or preemption is required for one process.
+4. **Virtual-memory ownership — implemented and verified.** The x86-64
+   process root shares only supervisor kernel mappings, tracks every owned
+   mapping/page-table page for rollback and teardown, uses user permissions for
+   process pages, and validates pointers before syscall reads. W^X ELF segments
+   are enforced. When NX is unavailable, writable user data/stack cannot be
+   made non-executable by hardware; kernel mappings remain supervisor-only.
+   BIOS and UEFI QEMU tests cover isolation, read-only code, fault containment,
+   cleanup and allocator reuse.
+5. **Privilege transition and process contract — implemented and verified.**
+   Ring-3 selectors, TSS `RSP0`, the return path and exception frames are in
+   place. `rax=0` exits with status in `rdi`; `rax=1` writes `rsi` bytes from
+   the user pointer in `rdi` (bounded to 1024 bytes); unknown calls return
+   `u64::MAX`. User divide/page faults terminate and clean up the process;
+   kernel faults remain fatal. One cooperative process only; no preemption.
 6. **Milestone 10 console prerequisites — complete.** The kernel has an
    allocator-backed 3 MiB buffer, bounded drawing and dirty-region copies,
    serial memory accounting, and a console print path. QEMU coverage includes
    clipping, scrolling, all four supported software pixel layouts, BIOS VBE and
    UEFI GOP. The framebuffer write path contains no reads.
-7. **Specify the boot-file path before adding a filesystem.** Choose and
-   document the boot-media block-read interface, on-disk format and exact
-   read-only filesystem scope. Validate partition bounds, cluster/extent
-   chains, file-size limits and every arithmetic operation. The first user
-   image must be a regular file, not the kernel image; loader and kernel ELF
-   responsibilities must be explicit. Define ELF class, machine, load-segment,
-   overlap, entry, alignment and permission checks for user images. Test
-   missing, truncated, malformed and oversized files and ELF images, and keep
-   all disk I/O outside interrupt context.
+7. **Boot-file path and ELF validation — implemented and verified.** BIOS uses
+   bounded ATA primary-master LBA28 PIO reads and a read-only FAT16 parser for
+   the MBR partition of type `0xEF`; UEFI opens the same regular 8.3 path
+   before ExitBootServices and supplies a bounded BootInfo copy. Both load only
+   `AUNIVRA/INIT.ELF`, capped at 64 KiB. ELF64 ET_EXEC validation checks the
+   class, endianness, machine, program-header bounds, load sizes, arithmetic,
+   user address limits, alignment, overlap, permissions and executable entry.
+   Disk reads run synchronously before interrupts are enabled.
 
-The readiness record for each gate must name the commit or implementation
-section, tested BIOS/UEFI targets, commands and observed outcomes, artifact
-sizes, memory measurements, and known exclusions. A successful compile alone
-does not close a gate. As of 2026-11-19, the repository has no user
-address-space implementation, ring-3 entry/syscall path, boot-media block
-reader in the kernel, or filesystem. Therefore Milestone 11 is not ready.
 
 ### Decisions to defer until relevant
 
 - Exact firmware image versions and whether development images are downloaded or locally supplied: settle in Milestone 0 and document hashes/URLs or expected paths.
 - Back-buffer and write-combining strategy: settle before adding frequently updated console output.
 - Allocator design: the physical page allocator's QEMU acceptance fixtures and
-  ownership limits are recorded under Milestone 7. Extend its ownership model
-  as user address spaces and process teardown are implemented.
+  ownership limits are recorded under Milestone 7. User address spaces and
+  process teardown now use its tracked allocation and reclamation paths.
 - Interrupt controller, timer, keyboard, and storage implementations: decide in their milestones based on the supported hardware matrix, keeping capability detection and fallback behavior explicit.
 - Secure Boot support: out of scope for the initial milestones; decide separately before making any claim of UEFI Secure Boot compatibility.
 
 ### Plan review checklist
 
-Before coding Milestone 0, confirm the product name and repository crate names, the proposed entry ABI and memory budget definition, and the Windows host prerequisites. Before each later milestone, review only the decisions that milestone depends on and update this file with measured results and any change in scope.
+Before each milestone, review the decisions it depends on and update this file
+with measured results and any change in scope. Milestone 11 dependencies,
+verification and exclusions are recorded in
+[`milestone-11-readiness.md`](milestone-11-readiness.md).

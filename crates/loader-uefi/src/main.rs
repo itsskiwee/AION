@@ -17,11 +17,19 @@ use uefi::{cstr16, mem::memory_map::MemoryMap};
 const PAGE_SIZE: u64 = 4096;
 const KERNEL_PHYSICAL_LIMIT: u64 = 0x0400_0000;
 const MAX_KERNEL_IMAGE_BYTES: u64 = 0x0010_0000;
+const MAX_USER_IMAGE_BYTES: usize = 64 * 1024;
 const BOOT_MAP_PAGES: usize = 8;
 const BOOT_MAP_CAPACITY: usize = BOOT_MAP_PAGES * 4096 / size_of::<MemoryRegion>();
 const KERNEL_STACK_TOP: u64 = 0xffff_ffff_8000_0000;
 const KERNEL_STACK_PAGES: usize = 8;
 const FRAMEBUFFER_VIRTUAL_BASE: u64 = 0xffff_ffff_c000_0000;
+const MAX_TRACKED_ALLOCATIONS: usize = 128;
+
+static mut TRACKED_ALLOCATIONS: [Option<(u64, usize)>; MAX_TRACKED_ALLOCATIONS] =
+    [None; MAX_TRACKED_ALLOCATIONS];
+static mut TRACKED_ALLOCATION_COUNT: usize = 0;
+static mut ORIGINAL_GOP_MODE: Option<(usize, usize, usize, PixelFormat)> = None;
+static mut GOP_MODE_CHANGED: bool = false;
 
 #[derive(Clone, Copy)]
 struct FramebufferInfo {
@@ -40,6 +48,18 @@ fn configure_framebuffer() -> Option<FramebufferInfo> {
         let Ok(mut gop) = uefi::boot::open_protocol_exclusive::<GraphicsOutput>(handle) else {
             continue;
         };
+        let original = gop.current_mode_info();
+        // Save the first console mode for use if boot exits before handoff.
+        unsafe {
+            if core::ptr::addr_of!(ORIGINAL_GOP_MODE).read().is_none() {
+                core::ptr::addr_of_mut!(ORIGINAL_GOP_MODE).write(Some((
+                    original.resolution().0,
+                    original.resolution().1,
+                    original.stride(),
+                    original.pixel_format(),
+                )));
+            }
+        }
         let mut best = None;
         let mut best_score = u64::MAX;
         for mode in gop.modes() {
@@ -72,6 +92,7 @@ fn configure_framebuffer() -> Option<FramebufferInfo> {
         if gop.set_mode(&mode).is_err() {
             continue;
         }
+        unsafe { core::ptr::addr_of_mut!(GOP_MODE_CHANGED).write(true) };
         let info = gop.current_mode_info();
         let (actual_width, actual_height) = info.resolution();
         let actual_pitch = match info.stride().checked_mul(4) {
@@ -83,8 +104,8 @@ fn configure_framebuffer() -> Option<FramebufferInfo> {
         }
         let mut framebuffer = gop.frame_buffer();
         let physical_base = framebuffer.as_mut_ptr() as u64;
-        let size = framebuffer.size() as u64;
-        if size < required_size as u64 {
+        let reported_size = framebuffer.size() as u64;
+        if reported_size < required_size as u64 {
             continue;
         }
         let page_offset = physical_base & (PAGE_SIZE - 1);
@@ -92,7 +113,9 @@ fn configure_framebuffer() -> Option<FramebufferInfo> {
         return Some(FramebufferInfo {
             physical_base,
             virtual_base,
-            size,
+            // Map only the visible scanout bytes. GOP may report a much
+            // larger aperture that would overlap the kernel's back buffer.
+            size: required_size as u64,
             width: width as u32,
             height: height as u32,
             pitch: pitch as u32,
@@ -140,13 +163,17 @@ unsafe fn boot_kernel() -> Status {
         Err((code, status)) => return loader_error(code, status),
     };
     uefi::println!("AUNIVRA: KERNEL_FILE_OK");
+    let user_image = match read_user_init() {
+        Ok(image) => image,
+        Err((code, status)) => return loader_error(code, status),
+    };
 
-    let (entry, segments) = match parse_elf(&kernel) {
+    let (entry, mut segments) = match parse_elf(&kernel) {
         Ok(parsed) => parsed,
         Err(error) => return loader_error(error.code(), Status::LOAD_ERROR),
     };
     let nx_enabled = enable_nx();
-    let physical_start = segments
+    let mut physical_start = segments
         .iter()
         .map(|segment| segment.physical_address)
         .min()
@@ -168,21 +195,43 @@ unsafe fn boot_kernel() -> Status {
             .map(|end| end & !(PAGE_SIZE - 1)),
         None => None,
     };
-    let Some(physical_end) = physical_end else {
+    let Some(mut physical_end) = physical_end else {
         return loader_error("ELF_RANGE", Status::LOAD_ERROR);
     };
     if physical_end - physical_start > MAX_KERNEL_IMAGE_BYTES {
         return loader_error("KERNEL_TOO_LARGE", Status::LOAD_ERROR);
     }
     let image_pages = ((physical_end - physical_start) / PAGE_SIZE) as usize;
-    let image_memory = match uefi::boot::allocate_pages(
+    let requested_image = uefi::boot::allocate_pages(
         uefi::boot::AllocateType::Address(physical_start),
         uefi::boot::MemoryType::LOADER_DATA,
         image_pages,
-    ) {
+    );
+    let image_memory = match requested_image {
         Ok(address) => address,
-        Err(error) => return loader_error("KERNEL_ALLOC", error.status()),
+        Err(_) => match uefi::boot::allocate_pages(
+            uefi::boot::AllocateType::MaxAddress(KERNEL_PHYSICAL_LIMIT - 1),
+            uefi::boot::MemoryType::LOADER_DATA,
+            image_pages,
+        ) {
+            Ok(address) => {
+                let relocated_start = address.as_ptr() as u64;
+                let offset = relocated_start as i128 - physical_start as i128;
+                for segment in &mut segments {
+                    segment.physical_address = (segment.physical_address as i128 + offset) as u64;
+                }
+                let relocated_end = relocated_start + (physical_end - physical_start);
+                // The kernel uses the physical bounds for handoff accounting.
+                physical_end = relocated_end;
+                physical_start = relocated_start;
+                address
+            }
+            Err(error) => return loader_error("KERNEL_ALLOC", error.status()),
+        },
     };
+    if !track_allocation(image_memory.as_ptr() as u64, image_pages) {
+        return loader_error("ALLOCATION_TRACKER_FULL", Status::OUT_OF_RESOURCES);
+    }
     // SAFETY: UEFI allocated this physical range and every segment bound was
     // validated by parse_elf. ELF memory tails are zero initialized here.
     unsafe {
@@ -201,8 +250,45 @@ unsafe fn boot_kernel() -> Status {
         uefi::boot::MemoryType::LOADER_DATA,
         KERNEL_STACK_PAGES + 1,
     ) {
-        Ok(stack) => stack.as_ptr() as u64,
+        Ok(stack) => {
+            let base = stack.as_ptr() as u64;
+            // The first page is the unmapped stack guard; return it to the
+            // firmware allocator before the final memory map is captured.
+            if let Err(error) = unsafe { uefi::boot::free_pages(stack, 1) } {
+                return loader_error("STACK_GUARD_FREE", error.status());
+            }
+            if !track_allocation(base + PAGE_SIZE, KERNEL_STACK_PAGES) {
+                return loader_error("ALLOCATION_TRACKER_FULL", Status::OUT_OF_RESOURCES);
+            }
+            base
+        }
         Err(error) => return loader_error("STACK_ALLOC", error.status()),
+    };
+    let (user_image_physical, user_image_size) = if let Some(bytes) = user_image.as_ref() {
+        if bytes.is_empty() || bytes.len() > MAX_USER_IMAGE_BYTES {
+            return loader_error("USER_IMAGE_SIZE", Status::LOAD_ERROR);
+        }
+        let pages = bytes.len().div_ceil(PAGE_SIZE as usize);
+        let memory = match uefi::boot::allocate_pages(
+            uefi::boot::AllocateType::MaxAddress(0xffff_ffff),
+            uefi::boot::MemoryType::LOADER_DATA,
+            pages,
+        ) {
+            Ok(memory) => memory,
+            Err(error) => return loader_error("USER_IMAGE_ALLOC", error.status()),
+        };
+        if !track_allocation(memory.as_ptr() as u64, pages) {
+            return loader_error("ALLOCATION_TRACKER_FULL", Status::OUT_OF_RESOURCES);
+        }
+        // The padded pages are boot metadata, inaccessible to ring 3, and are
+        // returned to the allocator after the kernel drops the identity map.
+        unsafe {
+            core::ptr::write_bytes(memory.as_ptr(), 0, pages * PAGE_SIZE as usize);
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), memory.as_ptr(), bytes.len());
+        }
+        (memory.as_ptr() as u64, bytes.len() as u64)
+    } else {
+        (0, 0)
     };
     let boot_page = match uefi::boot::allocate_pages(
         uefi::boot::AllocateType::MaxAddress(0xffff_ffff),
@@ -212,6 +298,9 @@ unsafe fn boot_kernel() -> Status {
         Ok(page) => page,
         Err(error) => return loader_error("BOOTINFO_ALLOC", error.status()),
     };
+    if !track_allocation(boot_page.as_ptr() as u64, 1) {
+        return loader_error("ALLOCATION_TRACKER_FULL", Status::OUT_OF_RESOURCES);
+    }
     let map_page = match uefi::boot::allocate_pages(
         uefi::boot::AllocateType::MaxAddress(0xffff_ffff),
         uefi::boot::MemoryType::LOADER_DATA,
@@ -220,6 +309,9 @@ unsafe fn boot_kernel() -> Status {
         Ok(page) => page,
         Err(error) => return loader_error("MMAP_ALLOC", error.status()),
     };
+    if !track_allocation(map_page.as_ptr() as u64, BOOT_MAP_PAGES) {
+        return loader_error("ALLOCATION_TRACKER_FULL", Status::OUT_OF_RESOURCES);
+    }
     // SAFETY: both page ranges were allocated above and are writable.
     unsafe {
         core::ptr::write_bytes(boot_page.as_ptr(), 0, PAGE_SIZE as usize);
@@ -256,7 +348,10 @@ unsafe fn boot_kernel() -> Status {
     // All dynamic ELF/file buffers are no longer needed. The post-exit path
     // uses only the fixed boot structures, descriptors, and stack.
     drop(kernel);
+    drop(user_image);
     drop(segments);
+    // The chosen mode is now part of the successful handoff.
+    unsafe { core::ptr::addr_of_mut!(GOP_MODE_CHANGED).write(false) };
     uefi::println!("AUNIVRA: EXIT_BOOT_SERVICES");
     // SAFETY: this helper retries a stale map key and returns the final map.
     let memory_map = unsafe { uefi::boot::exit_boot_services(None) };
@@ -293,6 +388,11 @@ unsafe fn boot_kernel() -> Status {
     }
     count = coalesce_regions(&mut regions[..count]);
 
+    // Page-table pages reachable through retained mappings stay reserved;
+    // the lower identity tree is intentionally omitted and becomes reclaimable
+    // when the kernel clears PML4[0].
+    mark_active_page_tables(regions, &mut count, root);
+
     use AunivraMemoryType as Kind;
     for (base, length, kind) in [
         (0, 0x10_0000, Kind::Reserved),
@@ -314,6 +414,15 @@ unsafe fn boot_kernel() -> Status {
         ),
     ] {
         count = override_region(regions, count, base, length, kind);
+    }
+    if user_image_size != 0 {
+        count = override_region(
+            regions,
+            count,
+            user_image_physical,
+            user_image_size.div_ceil(PAGE_SIZE) * PAGE_SIZE,
+            Kind::BootInfo,
+        );
     }
     if let Some(framebuffer) = framebuffer {
         count = override_region(
@@ -349,6 +458,8 @@ unsafe fn boot_kernel() -> Status {
             page_table_bytes,
             boot_info_bytes: PAGE_SIZE,
             memory_map_bytes: BOOT_MAP_PAGES as u64 * PAGE_SIZE,
+            user_image_physical,
+            user_image_size,
             ..BootInfo::new()
         });
     }
@@ -579,7 +690,7 @@ fn create_page_tables(
     exclude_identity_range(root, image_start, image_end, allocated_bytes)?;
     exclude_identity_range(
         root,
-        stack_physical,
+        stack_physical + PAGE_SIZE,
         stack_physical + (KERNEL_STACK_PAGES as u64 + 1) * PAGE_SIZE,
         allocated_bytes,
     )?;
@@ -707,6 +818,12 @@ fn alloc_table(allocated_bytes: &mut u64) -> Result<NonNull<u64>, Status> {
         1,
     )
     .map_err(|error| error.status())?;
+    if !track_allocation(page.as_ptr() as u64, 1) {
+        // SAFETY: this page was just allocated by the loader and has not been
+        // published in a page table yet.
+        let _ = unsafe { uefi::boot::free_pages(page, 1) };
+        return Err(Status::OUT_OF_RESOURCES);
+    }
     *allocated_bytes = allocated_bytes
         .checked_add(PAGE_SIZE)
         .ok_or(Status::LOAD_ERROR)?;
@@ -800,6 +917,7 @@ fn map_memory_type(kind: uefi::boot::MemoryType) -> AunivraMemoryType {
     } else if kind == U::UNUSABLE {
         AunivraMemoryType::BadMemory
     } else if kind == U::LOADER_CODE
+        || kind == U::LOADER_DATA
         || kind == U::BOOT_SERVICES_CODE
         || kind == U::BOOT_SERVICES_DATA
     {
@@ -807,6 +925,45 @@ fn map_memory_type(kind: uefi::boot::MemoryType) -> AunivraMemoryType {
     } else {
         // Keep loader data, runtime memory, MMIO, and unknown types reserved.
         AunivraMemoryType::Reserved
+    }
+}
+
+fn mark_active_page_tables(regions: &mut [MemoryRegion], count: &mut usize, root: NonNull<u64>) {
+    *count = override_region(
+        regions,
+        *count,
+        root.as_ptr() as u64,
+        PAGE_SIZE,
+        AunivraMemoryType::Reserved,
+    );
+    // Preserve all table pages reachable from high-half mappings. PML4[0]
+    // only contains the temporary identity map and is reclaimed at teardown.
+    for index in 1..512 {
+        // SAFETY: root is a valid zeroed/initialized PML4 page.
+        let entry = unsafe { root.as_ptr().add(index).read() };
+        if entry & 1 != 0 && entry & 0x80 == 0 {
+            mark_table_tree(regions, count, entry & 0x000f_ffff_ffff_f000, 3);
+        }
+    }
+}
+
+fn mark_table_tree(regions: &mut [MemoryRegion], count: &mut usize, physical: u64, level: usize) {
+    *count = override_region(
+        regions,
+        *count,
+        physical,
+        PAGE_SIZE,
+        AunivraMemoryType::Reserved,
+    );
+    if level == 1 {
+        return;
+    }
+    // SAFETY: each child pointer came from a present non-large page-table entry.
+    let entries = unsafe { core::slice::from_raw_parts(physical as *const u64, 512) };
+    for &entry in entries {
+        if entry & 1 != 0 && !(level <= 3 && entry & 0x80 != 0) {
+            mark_table_tree(regions, count, entry & 0x000f_ffff_ffff_f000, level - 1);
+        }
     }
 }
 
@@ -932,6 +1089,44 @@ fn read_kernel() -> Result<Vec<u8>, (&'static str, Status)> {
     Ok(bytes)
 }
 
+fn read_user_init() -> Result<Option<Vec<u8>>, (&'static str, Status)> {
+    let io = |error: uefi::Error| ("USER_IMAGE_IO", error.status());
+    let mut volume = uefi::boot::get_image_file_system(uefi::boot::image_handle())
+        .map_err(|error| ("USER_IMAGE_VOLUME", error.status()))?;
+    let mut root = volume.open_volume().map_err(io)?;
+    let file = match root.open(
+        cstr16!("\\AUNIVRA\\INIT.ELF"),
+        FileMode::Read,
+        FileAttribute::empty(),
+    ) {
+        Ok(file) => file,
+        Err(error) if error.status() == Status::NOT_FOUND => return Ok(None),
+        Err(error) => return Err(io(error)),
+    };
+    let mut file = file
+        .into_regular_file()
+        .ok_or(("USER_IMAGE_NOT_REGULAR", Status::LOAD_ERROR))?;
+    let size = file.get_boxed_info::<FileInfo>().map_err(io)?.file_size();
+    if size == 0 || size > MAX_USER_IMAGE_BYTES as u64 {
+        return Err(("USER_IMAGE_SIZE", Status::LOAD_ERROR));
+    }
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(size as usize)
+        .map_err(|_| ("USER_IMAGE_IO", Status::OUT_OF_RESOURCES))?;
+    bytes.resize(size as usize, 0);
+    let mut read = 0;
+    while read < bytes.len() {
+        let remaining = &mut bytes[read..];
+        let count = file.read(remaining).map_err(io)?;
+        if count == 0 || count > remaining.len() {
+            return Err(("USER_IMAGE_IO", Status::DEVICE_ERROR));
+        }
+        read += count;
+    }
+    Ok(Some(bytes))
+}
+
 fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?))
 }
@@ -943,10 +1138,76 @@ fn u64_at(bytes: &[u8], at: usize) -> Option<u64> {
 }
 
 fn loader_error(code: &str, status: Status) -> Status {
+    restore_gop_mode();
+    free_tracked_allocations();
     uefi::println!("AUNIVRA: LOADER_ERROR code={} status={:?}", code, status);
     serial_line("AUNIVRA: LOADER_ERROR");
     serial_line(code);
     status
+}
+
+fn restore_gop_mode() {
+    // SAFETY: only pre-exit loader error paths call this while boot services
+    // and the GOP protocol remain available.
+    let (changed, original) = unsafe {
+        (
+            core::ptr::addr_of!(GOP_MODE_CHANGED).read(),
+            core::ptr::addr_of!(ORIGINAL_GOP_MODE).read(),
+        )
+    };
+    let Some((width, height, stride, pixel_format)) = original.filter(|_| changed) else {
+        return;
+    };
+    let Ok(handles) = uefi::boot::find_handles::<GraphicsOutput>() else {
+        return;
+    };
+    for handle in handles {
+        let Ok(mut gop) = uefi::boot::open_protocol_exclusive::<GraphicsOutput>(handle) else {
+            continue;
+        };
+        if let Some(mode) = gop.modes().find(|mode| {
+            mode.info().resolution() == (width, height)
+                && mode.info().stride() == stride
+                && mode.info().pixel_format() == pixel_format
+        }) {
+            let _ = gop.set_mode(&mode);
+            break;
+        }
+    }
+}
+
+fn track_allocation(base: u64, pages: usize) -> bool {
+    // SAFETY: loader allocation tracking runs synchronously before handoff.
+    unsafe {
+        let count = core::ptr::addr_of_mut!(TRACKED_ALLOCATION_COUNT).read();
+        if count == MAX_TRACKED_ALLOCATIONS {
+            let _ = uefi::boot::free_pages(NonNull::new_unchecked(base as *mut u8), pages);
+            return false;
+        }
+        core::ptr::addr_of_mut!(TRACKED_ALLOCATIONS)
+            .cast::<Option<(u64, usize)>>()
+            .add(count)
+            .write(Some((base, pages)));
+        core::ptr::addr_of_mut!(TRACKED_ALLOCATION_COUNT).write(count + 1);
+        true
+    }
+}
+
+fn free_tracked_allocations() {
+    // SAFETY: this is only called on pre-exit error paths. The tracker holds
+    // every UEFI page allocation still owned by the loader.
+    unsafe {
+        let count = core::ptr::addr_of_mut!(TRACKED_ALLOCATION_COUNT).read();
+        let allocations =
+            core::ptr::addr_of_mut!(TRACKED_ALLOCATIONS).cast::<Option<(u64, usize)>>();
+        for index in (0..count).rev() {
+            if let Some((base, pages)) = allocations.add(index).read() {
+                let _ = uefi::boot::free_pages(NonNull::new_unchecked(base as *mut u8), pages);
+                allocations.add(index).write(None);
+            }
+        }
+        core::ptr::addr_of_mut!(TRACKED_ALLOCATION_COUNT).write(0);
+    }
 }
 
 fn serial_error(code: &str) {

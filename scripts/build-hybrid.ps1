@@ -1,4 +1,4 @@
-param([switch]$TestException, [switch]$TestExceptionError, [switch]$TestDoubleFault, [switch]$TestUnexpectedIrq, [switch]$TestInput, [switch]$TestGraphics, [switch]$TestAllocator)
+param([switch]$TestException, [switch]$TestExceptionError, [switch]$TestDoubleFault, [switch]$TestUnexpectedIrq, [switch]$TestInput, [switch]$TestGraphics, [switch]$TestAllocator, [switch]$TestUserFault, [switch]$TestUserIsolation, [switch]$TestUserCodeWrite, [switch]$TestUserBadElf, [switch]$TestUserTruncated, [switch]$TestUserOversized, [switch]$TestUserFileMissing)
 $ErrorActionPreference = 'Stop'
 
 $repo = Split-Path -Parent $PSScriptRoot
@@ -18,12 +18,31 @@ if ($TestUnexpectedIrq) { $image = Join-Path $repo 'build/aunivra-hybrid-unexpec
 if ($TestInput) { $image = Join-Path $repo 'build/aunivra-hybrid-input.img' }
 if ($TestGraphics) { $image = Join-Path $repo 'build/aunivra-hybrid-graphics.img' }
 if ($TestAllocator) { $image = Join-Path $repo 'build/aunivra-hybrid-allocator.img' }
+if ($TestUserFault) { $image = Join-Path $repo 'build/aunivra-hybrid-user-fault.img' }
+if ($TestUserIsolation) { $image = Join-Path $repo 'build/aunivra-hybrid-user-isolation.img' }
+if ($TestUserCodeWrite) { $image = Join-Path $repo 'build/aunivra-hybrid-user-code-write.img' }
+if ($TestUserBadElf) { $image = Join-Path $repo 'build/aunivra-hybrid-user-bad-elf.img' }
+if ($TestUserTruncated) { $image = Join-Path $repo 'build/aunivra-hybrid-user-truncated.img' }
+if ($TestUserOversized) { $image = Join-Path $repo 'build/aunivra-hybrid-user-oversized.img' }
+if ($TestUserFileMissing) { $image = Join-Path $repo 'build/aunivra-hybrid-user-missing.img' }
+$userArgs = @('--output', 'build/INIT.ELF')
+if ($TestUserFault) { $userArgs += '--fault' }
+if ($TestUserIsolation) { $userArgs += '--kernel-read' }
+if ($TestUserCodeWrite) { $userArgs += '--code-write' }
+if ($TestUserBadElf) { $userArgs += '--bad-magic' }
+if ($TestUserTruncated) { $userArgs += '--truncated' }
+if ($TestUserOversized) { $userArgs += '--oversized' }
+python scripts/make-user-elf.py @userArgs
+if ($LASTEXITCODE -ne 0) { throw 'User ELF generation failed.' }
+$userPackArgs = @('--user-elf', 'build/INIT.ELF')
+if ($TestUserFileMissing) { $userPackArgs = @('--omit-user') }
 python scripts/pack-hybrid.py `
     --loader target/x86_64-unknown-none/release/aunivra-loader-bios `
     --kernel64 target/x86_64-unknown-none/release/aunivra-kernel `
     --kernel32 target/i686-aunivra/release/aunivra-kernel `
     --uefi-loader target/x86_64-unknown-uefi/release/aunivra-loader-uefi.efi `
     --kernel-elf target/x86_64-unknown-none/release/aunivra-kernel `
+    @userPackArgs `
     --output $image
 if ($LASTEXITCODE -ne 0) { throw 'Hybrid disk image packing failed.' }
 

@@ -24,9 +24,8 @@ const GLYPH_HEIGHT: usize = 16;
 
 const BUFFER_WIDTH: usize = 1024;
 const BUFFER_HEIGHT: usize = 768;
-const BUFFER_PIXELS: usize = BUFFER_WIDTH * BUFFER_HEIGHT;
-pub const BACK_BUFFER_PAGES: usize = BUFFER_PIXELS * core::mem::size_of::<u32>() / 4096;
-pub const BACK_BUFFER_BYTES: usize = BACK_BUFFER_PAGES * 4096;
+const MAX_BUFFER_PIXELS: usize = BUFFER_WIDTH * BUFFER_HEIGHT;
+const MAX_BACK_BUFFER_PAGES: usize = MAX_BUFFER_PIXELS * core::mem::size_of::<u32>() / 4096;
 const PAGE_SIZE: usize = 4096;
 
 /// Largest text grid kept in memory: 1600x1200 at 8x16 cells.
@@ -37,6 +36,7 @@ const FOREGROUND: Rgb = Rgb(0xaa, 0xaa, 0xaa);
 const BACKGROUND: Rgb = Rgb(0x00, 0x00, 0x00);
 
 static mut CONSOLE: Option<Console> = None;
+static mut BACK_BUFFER_BYTES: u64 = 0;
 /// Characters currently on screen, used to redraw when scrolling. Kept out
 /// of `Console` so it lives in .bss rather than on the 32 KiB kernel stack.
 static mut TEXT: [[u8; MAX_COLUMNS]; MAX_ROWS] = [[0; MAX_COLUMNS]; MAX_ROWS];
@@ -58,7 +58,16 @@ pub fn initialize(info: &BootInfo, root_physical: u64, allocator: &mut PageAlloc
     else {
         return false;
     };
-    if back_buffer_base.checked_add(BACK_BUFFER_BYTES).is_none() {
+    let buffer_pixels = screen.width.checked_mul(screen.height).unwrap_or(0);
+    let buffer_bytes = buffer_pixels
+        .checked_mul(core::mem::size_of::<u32>())
+        .unwrap_or(0);
+    let buffer_pages = buffer_bytes.div_ceil(PAGE_SIZE);
+    if buffer_pages == 0
+        || back_buffer_base
+            .checked_add(buffer_pages * PAGE_SIZE)
+            .is_none()
+    {
         return false;
     }
     let Some(mut window) = Window::install(root_physical) else {
@@ -66,8 +75,8 @@ pub fn initialize(info: &BootInfo, root_physical: u64, allocator: &mut PageAlloc
     };
     // Reserve the whole surface before installing any mappings. If RAM is
     // short, release the partial reservation and keep the serial-only path.
-    let mut back_buffer_pages = [0u64; BACK_BUFFER_PAGES];
-    for index in 0..BACK_BUFFER_PAGES {
+    let mut back_buffer_pages = [0u64; MAX_BACK_BUFFER_PAGES];
+    for index in 0..buffer_pages {
         let Some(physical) = allocator.allocate_page(PHYSICAL_ADDRESS_LIMIT) else {
             for page in &back_buffer_pages[..index] {
                 let _ = allocator.free_page(*page);
@@ -77,12 +86,18 @@ pub fn initialize(info: &BootInfo, root_physical: u64, allocator: &mut PageAlloc
         };
         back_buffer_pages[index] = physical;
     }
-    for index in 0..BACK_BUFFER_PAGES {
+    for index in 0..buffer_pages {
         let physical = back_buffer_pages[index];
         let Some(virtual_address) = back_buffer_base.checked_add(index * PAGE_SIZE) else {
-            for page in &back_buffer_pages[index..] {
-                let _ = allocator.free_page(*page);
-            }
+            rollback_back_buffer(
+                root_physical,
+                back_buffer_base,
+                index,
+                buffer_pages,
+                &back_buffer_pages,
+                allocator,
+                &mut window,
+            );
             window.remove();
             return false;
         };
@@ -95,9 +110,15 @@ pub fn initialize(info: &BootInfo, root_physical: u64, allocator: &mut PageAlloc
         )
         .is_err()
         {
-            for page in &back_buffer_pages[index..] {
-                let _ = allocator.free_page(*page);
-            }
+            rollback_back_buffer(
+                root_physical,
+                back_buffer_base,
+                index,
+                buffer_pages,
+                &back_buffer_pages,
+                allocator,
+                &mut window,
+            );
             window.remove();
             return false;
         }
@@ -111,7 +132,10 @@ pub fn initialize(info: &BootInfo, root_physical: u64, allocator: &mut PageAlloc
     let console = Console::new(screen);
     // SAFETY: the kernel is single-threaded with interrupts disabled, so there
     // is no concurrent access to the console.
-    unsafe { *ptr::addr_of_mut!(CONSOLE) = Some(console) };
+    unsafe {
+        *ptr::addr_of_mut!(BACK_BUFFER_BYTES) = (buffer_pages * PAGE_SIZE) as u64;
+        *ptr::addr_of_mut!(CONSOLE) = Some(console);
+    };
 
     let arch = if cfg!(target_arch = "x86_64") {
         "x86_64"
@@ -128,10 +152,33 @@ pub fn initialize(info: &BootInfo, root_physical: u64, allocator: &mut PageAlloc
         info.framebuffer_width,
         info.framebuffer_height,
         bytes_per_pixel(info.framebuffer_format).unwrap_or(0) * 8,
-        BACK_BUFFER_PAGES
+        buffer_pages
     ));
     print(format_args!("Boot complete.\n"));
     true
+}
+
+pub fn back_buffer_bytes() -> u64 {
+    // SAFETY: initialized once before the console is used.
+    unsafe { core::ptr::addr_of!(BACK_BUFFER_BYTES).read_volatile() }
+}
+
+fn rollback_back_buffer(
+    root_physical: u64,
+    virtual_base: usize,
+    mapped_pages: usize,
+    total_pages: usize,
+    physical_pages: &[u64; MAX_BACK_BUFFER_PAGES],
+    allocator: &mut PageAllocator,
+    window: &mut Window,
+) {
+    for (index, &physical_page) in physical_pages.iter().enumerate().take(total_pages) {
+        if index >= mapped_pages
+            || paging::unmap_page(root_physical, virtual_base + index * PAGE_SIZE, window)
+        {
+            let _ = allocator.free_page(physical_page);
+        }
+    }
 }
 
 /// Check byte packing for all 24/32-bit RGB and BGR layouts supported by the
@@ -185,6 +232,11 @@ pub fn backspace() {
     if let Some(console) = unsafe { (*ptr::addr_of_mut!(CONSOLE)).as_mut() } {
         console.backspace();
     }
+}
+
+/// Clear the framebuffer console and reset its text cursor.
+pub fn clear_console() {
+    with_console(|console| console.clear());
 }
 
 /// RGB color used by the pixel, rectangle, and bitmap drawing operations.
@@ -371,7 +423,7 @@ impl Screen {
         if x >= self.width || y >= self.height {
             return;
         }
-        let index = y * BUFFER_WIDTH + x;
+        let index = y * self.width + x;
         // SAFETY: the caller installs a writable mapping for the fixed-size
         // back buffer before creating the console; this is the sole writer.
         unsafe { self.back_buffer.add(index).write(pack(color)) };
@@ -395,7 +447,7 @@ impl Screen {
         for y in top..bottom {
             for x in left..right {
                 // SAFETY: x/y are inside the clipped back-buffer surface.
-                let packed = unsafe { self.back_buffer.add(y * BUFFER_WIDTH + x).read() };
+                let packed = unsafe { self.back_buffer.add(y * self.width + x).read() };
                 let color = Rgb((packed >> 16) as u8, (packed >> 8) as u8, packed as u8);
                 let pixel = encode_pixel(color, self.red_first);
                 let offset = y * self.pitch + x * self.bytes_per_pixel;
@@ -506,6 +558,17 @@ impl Console {
         let (row, column) = (self.row, self.column);
         self.text()[row][column] = 0;
         self.screen.draw_glyph(column, row, b' ');
+        self.screen.present();
+    }
+
+    fn clear(&mut self) {
+        self.screen
+            .fill_rect(0, 0, self.screen.width, self.screen.height, BACKGROUND);
+        for row in self.text().iter_mut() {
+            row.fill(0);
+        }
+        self.column = 0;
+        self.row = 0;
         self.screen.present();
     }
 }

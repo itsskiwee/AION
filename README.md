@@ -4,7 +4,7 @@ A small x86 operating system written in Rust. The implementation plan and boot c
 
 ## Current stage
 
-Milestones 0–10 are complete for their documented QEMU scope. Milestones 7–9 have the implementation and verification limits recorded in [the milestone audit](implementation/milestone-audit.md); physical-machine testing and the UEFI firmware's behavior below 64 MiB remain unverified.
+Milestones 0–11 are complete for their documented QEMU scope. Milestones 7–9 have the implementation and verification limits recorded in [the milestone audit](implementation/milestone-audit.md); physical-machine testing and the UEFI firmware's behavior below 64 MiB remain unverified. Milestone 11 runs one isolated x86-64 user program on BIOS and UEFI; its syscall, file and ELF contract is documented in [the readiness record](implementation/milestone-11-readiness.md). i686 continues to boot without a user process.
 
 The current 15 MiB raw MBR disk image boots through BIOS or UEFI. BIOS selects x86-64 or i686 using CPUID; UEFI loads the fallback EFI application from the FAT16 EFI System Partition. The kernel routes the PIT timer and PS/2 input through the Local APIC and IOAPIC discovered via ACPI, with an 8259 PIC fallback. Keyboard events use IRQ1 and mouse events use IRQ12. A 15-event FIFO delivers key presses, releases, relative pointer movement and button state to the main loop. The CPU sleeps when the queue is empty.
 
@@ -31,6 +31,8 @@ The script builds both release artifacts and prints their sizes. To boot the cur
 ```
 
 Expected serial markers include `AUNIVRA: LOADER_START`, `AUNIVRA: GOP_READY`, `AUNIVRA: KERNEL_FILE_OK`, `AUNIVRA: EXIT_BOOT_SERVICES`, `AUNIVRA: KERNEL_ENTRY`, `AUNIVRA: BOOT_INFO_OK`, `AUNIVRA: FRAMEBUFFER_READY`, `AUNIVRA: IDENTITY_MAP_REMOVED`, and `AUNIVRA: KEYBOARD_READY`. The kernel reports availability for each PS/2 device and continues booting if either is absent. Mouse events appear on serial as `AUNIVRA: POINTER dx=-7 dy=-4 buttons=1`. Keyboard data errors and queue overflow have separate diagnostics, and input resumes after either condition.
+
+After device initialization, x86-64 BIOS and UEFI builds load `AUNIVRA/INIT.ELF` from the boot volume and run the sample user process. It prints `AUNIVRA: USER_HELLO` through syscall `0x80`, exits, and reports `AUNIVRA: USER_MEMORY_RECLAIMED`. The BIOS path expects the boot disk as the primary ATA master; i686 does not start a user process.
 
 To exercise the kernel panic path, run `.\scripts\build.ps1 -TestPanic` and then `.\scripts\run-uefi.ps1 -Headless`. The QEMU command includes `isa-debug-exit`; the panic message is written to COM1 before exit.
 

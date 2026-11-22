@@ -6,6 +6,7 @@ use aunivra_x86_io::{serial_byte, serial_init};
 use core::{fmt::Write, panic::PanicInfo};
 
 mod acpi;
+mod boot_files;
 mod emergency_stack;
 mod firmware_mapping;
 pub mod graphics;
@@ -17,7 +18,10 @@ mod mouse;
 mod page_allocator;
 mod paging;
 mod pic;
+mod shell;
 mod timer;
+#[cfg(target_arch = "x86_64")]
+mod user_process;
 
 static mut PAGE_ALLOCATOR: page_allocator::PageAllocator = page_allocator::PageAllocator::new();
 
@@ -26,6 +30,7 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     serial_init();
     serial_line("AUNIVRA: KERNEL_ENTRY");
     idt::install();
+    serial_line("AUNIVRA: IDT_READY");
     // SAFETY: the loader passes a pointer to a live, initialized BootInfo page.
     let info = unsafe { &*boot_info };
     if info.magic == aunivra_boot_protocol::BOOT_INFO_MAGIC
@@ -73,7 +78,9 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     serial_write("\n");
     let root_physical = info.page_table_root_physical;
     validate_paging_root(root_physical);
-    let info_size_before_teardown = info.kernel_size.div_ceil(4096) * 4096 + info.stack_size;
+    let kernel_bytes = info.kernel_size.div_ceil(4096) * 4096;
+    let stack_bytes = info.stack_size;
+    let framebuffer_format = info.framebuffer_format;
     let graphics_enabled = graphics::initialize(info, root_physical, allocator);
     if graphics_enabled {
         serial_line("AUNIVRA: FRAMEBUFFER_READY");
@@ -88,11 +95,11 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
         #[cfg(feature = "test-graphics")]
         serial_line("AUNIVRA: GRAPHICS_PRIMITIVES_OK");
         serial_write("AUNIVRA: GRAPHICS_MEMORY buffer=0x");
-        serial_hex(graphics::BACK_BUFFER_BYTES as u64);
+        serial_hex(graphics::back_buffer_bytes());
         serial_write(" pages=0x");
-        serial_hex(graphics::BACK_BUFFER_PAGES as u64);
+        serial_hex(graphics::back_buffer_bytes() / 4096);
         serial_write(" format=0x");
-        serial_hex(info.framebuffer_format as u64);
+        serial_hex(framebuffer_format as u64);
         serial_write(" bpp=0x");
         serial_hex(
             (match info.framebuffer_format {
@@ -107,6 +114,16 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     } else {
         serial_line("AUNIVRA: FRAMEBUFFER_UNAVAILABLE");
     }
+    #[cfg(target_arch = "x86_64")]
+    let user_image = boot_files::load_init(info);
+    #[cfg(target_arch = "x86_64")]
+    let user_ready = if let Some(user_image) = user_image {
+        serial_line("AUNIVRA: USER_FILE_LOADED");
+        user_process::prepare_init(user_image, root_physical)
+    } else {
+        serial_line("AUNIVRA: USER_FILE_UNAVAILABLE");
+        false
+    };
     let apic = if info.acpi_rsdp_physical != 0 {
         firmware_mapping::Window::install(root_physical).and_then(|mut window| {
             if let Some(madt) = acpi::discover(&mut window, regions, info.acpi_rsdp_physical) {
@@ -137,16 +154,12 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     serial_write("AUNIVRA: MEMORY_AFTER_TEARDOWN page_tables=0x");
     serial_hex(active_tables);
     serial_write(" image_stack_tables=0x");
-    serial_hex(info_size_before_teardown + active_tables);
-    let graphics_bytes = if graphics_enabled {
-        graphics::BACK_BUFFER_BYTES as u64
-    } else {
-        0
-    };
+    serial_hex(kernel_bytes + stack_bytes + active_tables);
+    let graphics_bytes = graphics::back_buffer_bytes();
     serial_write(" graphics_buffer=0x");
     serial_hex(graphics_bytes);
     serial_write(" owned_total=0x");
-    serial_hex(info_size_before_teardown + active_tables + graphics_bytes);
+    serial_hex(kernel_bytes + stack_bytes + active_tables + graphics_bytes);
     serial_write(" allocator_live=0x");
     serial_hex(allocator.allocated_bytes());
     serial_write(" reclaimed=0x");
@@ -170,11 +183,11 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
         }
     }
     if cfg!(feature = "test-exception-error") {
-        // Selector 0x28 is beyond the installed GDT and #GP pushes its
+        // Selector 0x38 is beyond the installed GDT and #GP pushes its
         // selector error code. This checks the error-code frame layout.
         // SAFETY: this test deliberately loads an invalid selector to raise #GP.
         unsafe {
-            core::arch::asm!("mov ax, 0x28", "mov ds, ax", options(noreturn));
+            core::arch::asm!("mov ax, 0x38", "mov ds, ax", options(noreturn));
         }
     }
     if cfg!(feature = "test-exception") {
@@ -222,7 +235,9 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     });
     if devices.keyboard {
         serial_line("AUNIVRA: KEYBOARD_READY");
-        graphics::print(format_args!("Keyboard: PS/2, US layout. Type to test.\n> "));
+        graphics::print(format_args!(
+            "Keyboard: PS/2, US layout. Type help for commands.\n"
+        ));
     } else {
         serial_line("AUNIVRA: KEYBOARD_UNAVAILABLE");
         graphics::print(format_args!("Keyboard: PS/2 unavailable.\n"));
@@ -230,30 +245,23 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     if !devices.mouse && !devices.keyboard {
         serial_line("AUNIVRA: IDLE");
     }
+    #[cfg(target_arch = "x86_64")]
+    if user_ready {
+        if !user_process::enter_init(root_physical) {
+            serial_line("AUNIVRA: USER_PROCESS_FAILED");
+        }
+        if user_process::take_interrupted() {
+            graphics::print(format_args!("^C: process interrupted\n"));
+        }
+    }
+    let mut shell = shell::Shell::new();
+    shell.start();
     #[cfg(feature = "test-input")]
     input::inject_test_samples();
-    let mut input_length = 0usize;
     let mut reported_ticks = timer::ticks();
     loop {
         match input::wait_event() {
-            Ok(Some(input::Event::Key(event))) if event.pressed && !event.extended => {
-                match event.scan_code {
-                    0x1c => {
-                        graphics::print(format_args!("\n> "));
-                        input_length = 0;
-                    }
-                    0x0e if input_length != 0 => {
-                        graphics::backspace();
-                        input_length -= 1;
-                    }
-                    _ => {
-                        if let Some(byte) = event.character {
-                            graphics::print(format_args!("{}", byte as char));
-                            input_length = input_length.saturating_add(1);
-                        }
-                    }
-                }
-            }
+            Ok(Some(event @ input::Event::Key(_))) => shell.handle(event, root_physical),
             Ok(Some(input::Event::Pointer(event))) => {
                 let _ = writeln!(
                     SerialWriter,
@@ -266,7 +274,7 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
                 input::Error::ControllerLost => {
                     serial_line("AUNIVRA: KEYBOARD_CONTROLLER_LOST");
                     graphics::print(format_args!("Keyboard: controller unavailable.\n"));
-                    halt();
+                    "AUNIVRA: INPUT_DEGRADED"
                 }
                 input::Error::KeyboardData => "AUNIVRA: KEYBOARD_DATA_ERROR",
                 input::Error::MouseData => "AUNIVRA: MOUSE_DATA_ERROR",

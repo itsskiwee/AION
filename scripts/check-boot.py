@@ -176,17 +176,18 @@ def check_console(vm, mode):
         assert f"AUNIVRA: {marker}" in text
     vm.idle()
     screen = vm.screenshot(f"idle-{mode}")
-    glyph(screen, 0, 4, ">")
+    glyph(screen, 0, 4, "/")
+    glyph(screen, 1, 4, ">")
     glyph(screen, 2, 4, " ")
     for key in ("a", "b", "backspace"):
         vm.key(key)
         vm.idle()
     screen = vm.screenshot(f"echo-{mode}")
-    glyph(screen, 2, 4, "a")
-    glyph(screen, 3, 4, " ")
+    glyph(screen, 3, 4, "a")
+    glyph(screen, 4, 4, " ")
 
     columns = screen[0] // 8
-    for _ in range(columns - 3):
+    for _ in range(columns - 4):
         vm.key("a")
     vm.key("b")
     vm.idle()
@@ -206,7 +207,8 @@ def check_console(vm, mode):
     vm.idle()
     screen = vm.screenshot(f"scroll-{mode}")
     for row in range(rows):
-        glyph(screen, 0, row, ">")
+        glyph(screen, 0, row, "/")
+        glyph(screen, 1, row, ">")
         glyph(screen, 2, row, " ")
         glyph(screen, columns - 1, row, " ")
     assert "AUNIVRA: KEYBOARD_DATA_ERROR" not in vm.serial()
@@ -228,7 +230,7 @@ def check_idle_edge(vm, mode):
 
     vm.wait(pit_expired)
     vm.send_bytes(0x1e)
-    wait_glyph(vm, f"idle-edge-{mode}", 2, 4, "a")
+    wait_glyph(vm, f"idle-edge-{mode}", 3, 4, "a")
     registers = vm.idle()
     # HLT saves the next IP. The preceding two bytes must be STI; HLT.
     address = int(re.search(r"(?:RIP|EIP)=([0-9a-f]+)", registers)[1], 16) - 2
@@ -264,7 +266,7 @@ def check_idle_edge(vm, mode):
         vm.inject_byte(0x30)
         assert packet(f"z1,{address:x},1") == b"OK"
         packet("c", receive=False)
-        wait_glyph(vm, f"idle-edge-{mode}", 3, 4, "b")
+        wait_glyph(vm, f"idle-edge-{mode}", 4, 4, "b")
         # Restore the kernel's PIT mode 3 and 100 Hz divisor (11931).
         vm.qtest("outb 0x43 0x36")
         vm.qtest("outb 0x40 0x9b")
@@ -279,15 +281,15 @@ def check_idle_edge(vm, mode):
     vm.send_bytes(0x3a, 0x3a, 0xba, 0x21, 0xa1, 0x36, 0x22, 0xa2, 0xb6,
                   0x3a, 0xba, 0xe1, 0x1d, 0x45, 0xe1, 0x9d, 0xc5,
                   0xe1, 0x1d, 0x23, 0xa3)
-    wait_glyph(vm, f"scancodes-{mode}", 9, 4, "h")
+    wait_glyph(vm, f"scancodes-{mode}", 10, 4, "h")
     screen = vm.screenshot(f"scancodes-{mode}")
-    for column, char in enumerate("abcDeFgh ", start=2):
+    for column, char in enumerate("abcDeFgh ", start=3):
         glyph(screen, column, 4, char)
 
     # A keyboard overrun in a partial extended sequence must report an error
     # and allow the next Enter through. Check the production IRQ1 path.
     vm.send_bytes(0xe0, 0x00, 0x1c, 0x9c)
-    wait_glyph(vm, f"malformed-{mode}", 0, 5, ">")
+    wait_glyph(vm, f"malformed-{mode}", 0, 6, "/")
     assert vm.serial().count("AUNIVRA: KEYBOARD_DATA_ERROR") == 1
     assert "AUNIVRA: EXCEPTION" not in vm.serial()
 
@@ -296,7 +298,7 @@ def check_idle_edge(vm, mode):
     vm.send_bytes(0x04, 0x1e, aux=True)
     vm.send_bytes(0x2c, 0xac)
     vm.send_bytes(0x40, 0xc8, aux=True)
-    wait_glyph(vm, f"interleaved-{mode}", 2, 5, "z")
+    wait_glyph(vm, f"interleaved-{mode}", 3, 6, "z")
     vm.wait(lambda: "AUNIVRA: POINTER dx=-192 dy=200 buttons=6" in vm.serial())
     # X counter overflow suppresses X motion but preserves Y and buttons.
     vm.send_bytes(0x69, 0xff, 0xfe, aux=True)
@@ -321,12 +323,12 @@ def check_pointer(vm):
 def check_input_fixture(vm, mode):
     vm.wait(lambda: "AUNIVRA: SPURIOUS_IRQ_RETURNED" in vm.serial())
     vm.wait(lambda: "AUNIVRA: MOUSE_QUEUE_OVERFLOW" in vm.serial())
-    wait_glyph(vm, f"overflow-{mode}", 16, 4, "o")
+    wait_glyph(vm, f"overflow-{mode}", 17, 4, "o")
     check_pointer(vm)
     vm.key("p")
-    wait_glyph(vm, f"overflow-{mode}", 17, 4, "p")
+    wait_glyph(vm, f"overflow-{mode}", 18, 4, "p")
     screen = vm.screenshot(f"overflow-{mode}")
-    for col, char in enumerate("abcdefghijklmnop ", start=2):
+    for col, char in enumerate("abcdefghijklmnop ", start=3):
         glyph(screen, col, 4, char)
     log = vm.serial()
     for marker in ("KEYBOARD_DATA_ERROR", "KEYBOARD_QUEUE_OVERFLOW", "MOUSE_QUEUE_OVERFLOW"):
@@ -357,7 +359,7 @@ def main():
             vm.idle()
         with Machine(mode, "aunivra-hybrid-exception-error.img", f"exception-error-{mode}",
                      args.qemu, args.ovmf) as vm:
-            marker = "AUNIVRA: EXCEPTION vector=0x000000000000000d error=0x0000000000000028"
+            marker = "AUNIVRA: EXCEPTION vector=0x000000000000000d error=0x0000000000000038"
             text = vm.wait(lambda: marker in vm.serial() and vm.serial())
             assert text.index("IDENTITY_MAP_REMOVED") < text.index(marker)
             vm.idle()
@@ -402,7 +404,7 @@ def main():
                  serial=False) as vm:
         def prompt_visible():
             try:
-                glyph(vm.screenshot("no-com1"), 0, 4, ">")
+                glyph(vm.screenshot("no-com1"), 0, 4, "/")
             except (AssertionError, ValueError):
                 return False
             return True

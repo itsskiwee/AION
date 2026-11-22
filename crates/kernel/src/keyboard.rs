@@ -5,6 +5,7 @@ pub struct KeyEvent {
     pub scan_code: u8,
     pub extended: bool,
     pub pressed: bool,
+    pub control: bool,
     pub character: Option<u8>,
 }
 
@@ -13,6 +14,8 @@ pub struct Decoder {
     pause_bytes: u8,
     left_shift: bool,
     right_shift: bool,
+    left_control: bool,
+    right_control: bool,
     caps_lock: bool,
     caps_down: bool,
 }
@@ -24,6 +27,8 @@ impl Decoder {
             pause_bytes: 0,
             left_shift: false,
             right_shift: false,
+            left_control: false,
+            right_control: false,
             caps_lock: false,
             caps_down: false,
         }
@@ -63,23 +68,24 @@ impl Decoder {
 
         let released = byte & 0x80 != 0;
         let code = byte & 0x7f;
-        // Set 1 Print Screen includes E0 2A and E0 AA fake Shift bytes.
-        if !extended {
-            match code {
-                0x2a => self.left_shift = !released,
-                0x36 => self.right_shift = !released,
-                0x3a if released => self.caps_down = false,
-                0x3a if !self.caps_down => {
-                    self.caps_lock = !self.caps_lock;
-                    self.caps_down = true;
-                }
-                _ => {}
+        // Print Screen's extended fake Shift bytes do not change modifiers.
+        match (extended, code) {
+            (false, 0x2a) => self.left_shift = !released,
+            (false, 0x36) => self.right_shift = !released,
+            (false, 0x3a) if released => self.caps_down = false,
+            (false, 0x3a) if !self.caps_down => {
+                self.caps_lock = !self.caps_lock;
+                self.caps_down = true;
             }
+            (false, 0x1d) => self.left_control = !released,
+            (true, 0x1d) => self.right_control = !released,
+            _ => {}
         }
         Some(KeyEvent {
             scan_code: code,
             extended,
             pressed: !released,
+            control: self.left_control || self.right_control,
             character: (!released && !extended)
                 .then(|| ascii_character(code, self.left_shift || self.right_shift, self.caps_lock))
                 .flatten(),

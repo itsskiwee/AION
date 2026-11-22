@@ -3,7 +3,7 @@
 //! Stable, pointer-free data exchanged between Aunivra loaders and kernels.
 
 pub const BOOT_INFO_MAGIC: [u8; 8] = *b"AUNIVRA\0";
-pub const BOOT_INFO_VERSION: u32 = 1;
+pub const BOOT_INFO_VERSION: u32 = 2;
 
 /// Framebuffer pixel layouts understood by the kernel console.
 #[repr(u32)]
@@ -69,6 +69,10 @@ pub struct BootInfo {
     pub boot_info_bytes: u64,
     /// Capacity in bytes of the memory-map backing allocation.
     pub memory_map_bytes: u64,
+    /// Physical address of the separately loaded read-only user ELF, if any.
+    pub user_image_physical: u64,
+    /// Exact size in bytes of the user ELF file.
+    pub user_image_size: u64,
 }
 
 // BIOS stage 2 writes this structure directly in assembly. Keep these
@@ -96,7 +100,9 @@ const _: () = {
     assert!(core::mem::offset_of!(BootInfo, page_table_bytes) == 0x80);
     assert!(core::mem::offset_of!(BootInfo, boot_info_bytes) == 0x88);
     assert!(core::mem::offset_of!(BootInfo, memory_map_bytes) == 0x90);
-    assert!(core::mem::size_of::<BootInfo>() == 0x98);
+    assert!(core::mem::offset_of!(BootInfo, user_image_physical) == 0x98);
+    assert!(core::mem::offset_of!(BootInfo, user_image_size) == 0xa0);
+    assert!(core::mem::size_of::<BootInfo>() == 0xa8);
 };
 
 impl BootInfo {
@@ -124,6 +130,8 @@ impl BootInfo {
             page_table_bytes: 0,
             boot_info_bytes: 0,
             memory_map_bytes: 0,
+            user_image_physical: 0,
+            user_image_size: 0,
         }
     }
 }

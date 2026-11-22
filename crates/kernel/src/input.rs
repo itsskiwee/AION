@@ -69,7 +69,8 @@ impl Input {
         self.errors |= 1 << error as u8;
     }
 
-    fn receive(&mut self, status: u8, byte: u8) {
+    /// Returns true for Ctrl+C, which the IRQ path uses to stop a user process.
+    fn receive(&mut self, status: u8, byte: u8) -> bool {
         let aux = status & AUX != 0;
         if status & (PARITY | TIMEOUT) != 0 || (!aux && matches!(byte, 0 | 0xff)) {
             if aux {
@@ -79,7 +80,7 @@ impl Input {
                 self.keyboard.discard_damaged_sequence();
                 self.report(Error::KeyboardData);
             }
-            return;
+            return false;
         }
         let event = if aux {
             self.mouse.decode(byte).map(Event::Pointer)
@@ -87,6 +88,10 @@ impl Input {
             self.keyboard.decode(byte).map(Event::Key)
         };
         if let Some(event) = event {
+            if matches!(event, Event::Key(key) if key.pressed && key.control && !key.extended && key.scan_code == 0x2e)
+            {
+                return true;
+            }
             if self.len == CAPACITY {
                 self.report(if aux {
                     Error::MouseOverflow
@@ -98,6 +103,7 @@ impl Input {
                 self.len += 1;
             }
         }
+        false
     }
 
     fn pop(&mut self) -> Result<Option<Event>, Error> {
@@ -172,7 +178,7 @@ fn reply(aux: bool) -> Option<u8> {
             }
             // The other device may already be reporting during setup.
             // SAFETY: initialization runs with IF clear.
-            unsafe { (*ptr::addr_of_mut!(INPUT)).receive(s, byte) };
+            let _ = unsafe { (*ptr::addr_of_mut!(INPUT)).receive(s, byte) };
         }
         core::hint::spin_loop();
     }
@@ -262,20 +268,27 @@ pub fn initialize() -> Devices {
     Devices { keyboard, mouse }
 }
 
-fn capture(s: u8) {
+fn capture(s: u8) -> bool {
     // SAFETY: called only with IF clear at initialization or in an IRQ gate.
     let input = unsafe { &mut *ptr::addr_of_mut!(INPUT) };
     if s == 0xff {
         input.report(Error::ControllerLost);
+        false
     } else if s & OUTPUT_FULL != 0 {
-        input.receive(s, data());
+        input.receive(s, data())
+    } else {
+        false
     }
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn keyboard_irq() {
-    capture(status());
+    let _cancel = capture(status());
     interrupt_controller::eoi(1);
+    #[cfg(target_arch = "x86_64")]
+    if _cancel {
+        crate::user_process::cancel_from_keyboard();
+    }
 }
 
 #[unsafe(no_mangle)]

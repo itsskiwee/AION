@@ -867,8 +867,8 @@ fill_boot_info:
     movl $0, 0xA00c
     movl $0x494e5541, 0xA000
     movl $0x00415256, 0xA004
-    movl $1, 0xA008
-    movl $152, 0xA00c
+    movl $2, 0xA008
+    movl $168, 0xA00c
     movl $0x0000B000, 0xA010
     movl $0, 0xA014
     movl 0xaff0, %eax
@@ -942,6 +942,10 @@ fill_boot_info:
     movl $0, 0xA08c
     movl $BIOS_MEMORY_MAP_BYTES, 0xA090
     movl $0, 0xA094
+    movl $0, 0xA098
+    movl $0, 0xA09c
+    movl $0, 0xA0a0
+    movl $0, 0xA0a4
     ret
 
 build_page_tables32:

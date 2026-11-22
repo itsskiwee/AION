@@ -70,6 +70,60 @@ pub fn map_writable_page(
     Ok(())
 }
 
+pub fn unmap_page(root_physical: u64, virtual_address: usize, window: &mut Window) -> bool {
+    if virtual_address as u64 & (PAGE_SIZE - 1) != 0 || root_physical & (PAGE_SIZE - 1) != 0 {
+        return false;
+    }
+    #[cfg(target_arch = "x86_64")]
+    let leaf_table_physical = unsafe {
+        let root = root_physical as *mut usize;
+        let mut entry = root.add((virtual_address >> 39) & 0x1ff).read_volatile();
+        if entry & 1 == 0 || entry & 0x80 != 0 {
+            return false;
+        }
+        entry = ((entry & ADDRESS_MASK) as *mut usize)
+            .add((virtual_address >> 30) & 0x1ff)
+            .read_volatile();
+        if entry & 1 == 0 || entry & 0x80 != 0 {
+            return false;
+        }
+        entry = ((entry & ADDRESS_MASK) as *mut usize)
+            .add((virtual_address >> 21) & 0x1ff)
+            .read_volatile();
+        if entry & 1 == 0 || entry & 0x80 != 0 {
+            return false;
+        }
+        entry & ADDRESS_MASK
+    };
+    #[cfg(target_arch = "x86")]
+    let leaf_table_physical = unsafe {
+        let entry =
+            ((root_physical as *mut usize).add((virtual_address >> 22) & 0x3ff)).read_volatile();
+        if entry & 1 == 0 || entry & 0x80 != 0 {
+            return false;
+        }
+        entry & ADDRESS_MASK
+    };
+    let Some(leaf_table) = window.map_ram_page(0, leaf_table_physical as u64) else {
+        return false;
+    };
+    let index = (virtual_address >> 12)
+        & if cfg!(target_arch = "x86_64") {
+            0x1ff
+        } else {
+            0x3ff
+        };
+    let leaf = unsafe { leaf_table.cast::<usize>().add(index) };
+    if unsafe { leaf.read_volatile() } & 1 == 0 {
+        return false;
+    }
+    unsafe {
+        leaf.write_volatile(0);
+        asm!("invlpg [{address}]", address = in(reg) virtual_address as *const u8, options(nostack, preserves_flags));
+    }
+    true
+}
+
 #[cfg(target_arch = "x86_64")]
 unsafe fn child_table(
     entry: *mut usize,
