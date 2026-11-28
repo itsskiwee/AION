@@ -151,6 +151,12 @@ impl Settings {
                     };
                 }
             }
+            4 => {
+                if Rect::new(20, 132, 220, 30).contains(x, y) {
+                    h.train_voice_commands();
+                    self.status = "Training started; follow the audio prompts".into();
+                }
+            }
             6 => {
                 if Rect::new(20, 80, 120, 30).contains(x, y) {
                     self.confirm = Some("reboot")
@@ -262,12 +268,9 @@ impl App for Settings {
             4 => {
                 text(p, 20, 54, "VoiceOS serial bridge");
                 text(p, 20, 78, &format!("Bridge: {}", self.bridge_status));
-                text(
-                    p,
-                    20,
-                    104,
-                    "Use Sound > Test chime to send a speak command.",
-                );
+                text(p, 20, 104, "AION wake word and offline voice commands");
+                button(p, Rect::new(20, 132, 220, 30), "Train voice commands");
+                text(p, 20, 174, "Say each word when prompted; saved in /DATA.");
             }
             5 => {
                 text(p, 20, 48, &format!("CPU: {}", self.info.cpu));

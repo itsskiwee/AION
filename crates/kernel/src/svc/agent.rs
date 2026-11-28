@@ -341,10 +341,36 @@ impl AgentTools {
                 Some(_) => err("unknown app"),
                 None => err("missing app name"),
             },
+            "calculate" => match string_arg(args, "expression") {
+                Some(expression) => match aion_apps_tools::expr::eval(expression) {
+                    Ok(value) => {
+                        let answer = aion_apps_tools::expr::format(value);
+                        self.pending
+                            .push(Event::UiCommand(UiCommand::Calculate(answer.clone())));
+                        ok(format!("{expression} = {answer}"))
+                    }
+                    Err(error) => err(format!("{}", error.message())),
+                },
+                None => err("missing expression"),
+            },
             "close_app" => {
-                self.pending.push(Event::UiCommand(UiCommand::CloseApp));
-                ok("Closed app")
+                let app = string_arg(args, "app").unwrap_or("");
+                self.pending
+                    .push(Event::UiCommand(UiCommand::CloseApp(app.into())));
+                ok(if app.is_empty() {
+                    "Closed the focused app".into()
+                } else {
+                    format!("Closed {app}")
+                })
             }
+            "browse" => match string_arg(args, "url") {
+                Some(url) => {
+                    self.pending
+                        .push(Event::UiCommand(UiCommand::Browse(url.into())));
+                    ok(format!("Opened {url} in AION's browser"))
+                }
+                None => err("missing url"),
+            },
             "show_message" => match string_arg(args, "text") {
                 Some(body) => {
                     self.pending.push(Event::UiCommand(UiCommand::ShowMessage {
@@ -390,7 +416,7 @@ impl AgentTools {
                 Some(text) => {
                     self.pending
                         .push(Event::UiCommand(UiCommand::Type(text.into())));
-                    ok("Typed into palette")
+                    ok("Typed into the focused AION app")
                 }
                 None => err("missing text"),
             },

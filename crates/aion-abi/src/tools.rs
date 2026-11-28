@@ -7,6 +7,7 @@ const TEXT: &str = r#"{"type":"object","properties":{"text":{"type":"string","mi
 const LEVEL: &str = r#"{"type":"object","properties":{"level":{"type":"integer","minimum":0,"maximum":100}},"required":["level"],"additionalProperties":false}"#;
 const POWER: &str = r#"{"type":"object","properties":{"action":{"type":"string","enum":["reboot","shutdown"]}},"required":["action"],"additionalProperties":false}"#;
 const QUERY: &str = r#"{"type":"object","properties":{"query":{"type":"string","minLength":1}},"required":["query"],"additionalProperties":false}"#;
+const EXPRESSION: &str = r#"{"type":"object","properties":{"expression":{"type":"string","minLength":1,"maxLength":512}},"required":["expression"],"additionalProperties":false}"#;
 pub static TOOL_SPECS: &[ToolSpec] = &[
     ToolSpec {
         name: "system_status",
@@ -24,21 +25,21 @@ pub static TOOL_SPECS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "list_files",
-        description: "List files in an AION directory. Provide a path such as / or /notes.",
+        description: "List files on the AION virtual machine's own disk (not the host PC). Use / for the top level, or a folder such as /notes.",
         input_schema: PATH,
         confirm: false,
         read_only: true,
     },
     ToolSpec {
         name: "read_file",
-        description: "Read a text file stored on AION by its absolute path.",
+        description: "Read a text file from the AION virtual machine's disk by absolute path, e.g. /notes/todo.txt.",
         input_schema: PATH,
         confirm: false,
         read_only: true,
     },
     ToolSpec {
         name: "search_files",
-        description: "Find files whose names or contents match a query.",
+        description: "Find files on the AION virtual machine's disk whose names match a query.",
         input_schema: QUERY,
         confirm: false,
         read_only: true,
@@ -52,14 +53,28 @@ pub static TOOL_SPECS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "open_app",
-        description: "Open one of AION's built-in apps: notes, files, clock, monitor, or settings.",
+        description: "Open an app inside AION, the operating system running in the QEMU window. These AION tools are your controls for that virtual machine. Apps: calculator, terminal, browser, files (file manager), editor/notes (text editor), clock, monitor (task manager), settings, about. To visit a website, use browse instead.",
         input_schema: APP,
         confirm: false,
         read_only: false,
     },
     ToolSpec {
+        name: "browse",
+        description: "Open AION's web browser (reusing an open browser window) and load a URL or search words, e.g. example.com or https://example.com/page.",
+        input_schema: r#"{"type":"object","properties":{"url":{"type":"string","minLength":1}},"required":["url"],"additionalProperties":false}"#,
+        confirm: false,
+        read_only: false,
+    },
+    ToolSpec {
+        name: "calculate",
+        description: "Evaluate a math expression and show its result in AION's Calculator app.",
+        input_schema: EXPRESSION,
+        confirm: false,
+        read_only: false,
+    },
+    ToolSpec {
         name: "close_app",
-        description: "Close the named AION built-in app.",
+        description: "Close the named app's windows inside AION (for example close files closes only the file manager).",
         input_schema: APP,
         confirm: false,
         read_only: false,
@@ -115,7 +130,7 @@ pub static TOOL_SPECS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "type_text",
-        description: "Type text into the currently focused AION field.",
+        description: "Type text into the app that has focus inside AION, e.g. the text editor, the terminal, or the browser address bar. End with a newline to press Enter. Open or focus the app first.",
         input_schema: TEXT,
         confirm: false,
         read_only: false,

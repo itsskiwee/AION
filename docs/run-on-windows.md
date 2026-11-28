@@ -32,6 +32,11 @@ if startup fails, use `--accel tcg`. QEMU is found on PATH or in `C:\Program Fil
 For microphone capture, open **Settings → Privacy & security → Microphone** and enable **Let desktop apps access your
 microphone**. Windows may also ask for microphone access the first time QEMU starts.
 
+To set up the VM's offline wake word, open **Settings → VoiceOS → Train voice commands** and say each word shown in
+the prompts. Recordings are saved under `/DATA/VOICE`, so they survive VM restarts. Then say **“AION”** (or **“ion”**),
+wait for the listening cue, and say one command such as **“files”**, **“clock”**, **“status”**, or **“mute”**. The VM
+does not ship with a recording of your voice, so this enrollment is required once per data disk.
+
 ## VoiceOS bridge
 See [integrations/voiceos/README.md](../integrations/voiceos/README.md): build `aion-voiceos-bridge.exe`, start AION, run
 `aion-voiceos-bridge.exe --check 127.0.0.1:7778`, then add `aion-voiceos-bridge.exe --serial 127.0.0.1:7778` to VoiceOS as a

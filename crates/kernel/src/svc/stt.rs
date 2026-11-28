@@ -6,10 +6,38 @@ use aion_ml::{
 };
 use alloc::{boxed::Box, format, string::String, vec::Vec};
 use core::fmt::Write;
+use core::sync::atomic::{AtomicBool, Ordering};
 
-const TRAIN_WORDS: [&str; 12] = [
-    "open", "notes", "files", "volume", "up", "down", "mute", "status", "aion", "yes", "no", "help",
+const TRAIN_WORDS: [&str; 23] = [
+    "aion",
+    "ion",
+    "open",
+    "notes",
+    "files",
+    "clock",
+    "monitor",
+    "settings",
+    "volume",
+    "up",
+    "down",
+    "louder",
+    "quieter",
+    "mute",
+    "status",
+    "network",
+    "browser",
+    "calculator",
+    "terminal",
+    "yes",
+    "no",
+    "restart",
+    "shutdown",
 ];
+static TRAIN_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+pub fn request_training() {
+    TRAIN_REQUESTED.store(true, Ordering::Release);
+}
 
 pub fn create() -> Option<Box<dyn Service>> {
     let mut spotter = Spotter::new();
@@ -26,7 +54,9 @@ pub fn create() -> Option<Box<dyn Service>> {
         template_count: count,
         training: None,
         wake_pending: false,
+        wake_pending_since_ns: None,
         confirm_pending: None,
+        template_load_attempted: false,
     }))
 }
 
@@ -36,7 +66,9 @@ struct KeywordStt {
     /// (word list, next index); a single-word training session has one item.
     training: Option<(Vec<&'static str>, usize)>,
     wake_pending: bool,
+    wake_pending_since_ns: Option<u64>,
     confirm_pending: Option<u64>,
+    template_load_attempted: bool,
 }
 
 impl KeywordStt {
@@ -77,20 +109,25 @@ impl KeywordStt {
         let word = words[*index];
         if self.spotter.add_template(word, pcm) {
             self.template_count += 1;
+            let stored = save_template(word, pcm).is_ok();
             let mut log = crate::SerialWriter;
-            let _ = write!(
+            let _ = writeln!(
                 log,
-                "AION: TEMPLATE word={} samples={} pcm=",
+                "AION: TEMPLATE word={} samples={} saved={}",
                 word,
-                pcm.len()
+                pcm.len(),
+                u8::from(stored)
             );
-            for sample in pcm {
-                let _ = write!(log, "{:04x}", *sample as u16);
-            }
-            let _ = writeln!(log);
             bus.publish(Event::Notify {
                 title: "Training".into(),
-                body: format!("Saved {}", word.to_ascii_uppercase()),
+                body: if stored {
+                    format!("Saved {} to /DATA", word.to_ascii_uppercase())
+                } else {
+                    format!(
+                        "{} trained for this session; /DATA unavailable",
+                        word.to_ascii_uppercase()
+                    )
+                },
             });
             *index += 1;
             if *index >= words.len() {
@@ -112,9 +149,13 @@ impl KeywordStt {
         match word {
             "open" | "notes" => "open notes",
             "files" => "open files",
+            "clock" => "open clock",
+            "monitor" => "open monitor",
+            "settings" => "open settings",
             "volume" | "up" | "louder" => "volume up",
             "down" | "quieter" => "volume down",
             "status" => "aion status",
+            "network" => "network status",
             other => keywords::VOCABULARY
                 .iter()
                 .copied()
@@ -128,7 +169,26 @@ impl Service for KeywordStt {
     fn name(&self) -> &'static str {
         "stt"
     }
-    fn poll(&mut self, _now_ns: u64, _bus: &mut dyn EventBus) {}
+    fn poll(&mut self, now_ns: u64, bus: &mut dyn EventBus) {
+        if !self.template_load_attempted {
+            self.template_count += load_templates(&mut self.spotter);
+            self.template_load_attempted = true;
+            self.status(bus, None);
+        }
+        if TRAIN_REQUESTED.swap(false, Ordering::AcqRel) {
+            self.wake_pending = false;
+            self.wake_pending_since_ns = None;
+            self.begin_training(TRAIN_WORDS.iter().copied().collect(), bus);
+        }
+        if self
+            .wake_pending_since_ns
+            .is_some_and(|started| now_ns.saturating_sub(started) > 10_000_000_000)
+        {
+            self.wake_pending = false;
+            self.wake_pending_since_ns = None;
+            bus.publish(Event::Listening(ListenState::Idle));
+        }
+    }
 
     fn on_event(&mut self, event: &Event, bus: &mut dyn EventBus) {
         if let Event::ToolFinished { result, .. } = event {
@@ -183,13 +243,15 @@ impl Service for KeywordStt {
         let latency = crate::hal::now_ns().saturating_sub(started) / 1_000_000;
         let was_wake_pending = self.wake_pending;
         let transcript = recognized.and_then(|(word, _)| {
-            if word == "aion" {
+            if word == "aion" || word == "ion" {
                 self.wake_pending = true;
+                self.wake_pending_since_ns = Some(crate::hal::now_ns());
                 bus.publish(Event::Listening(ListenState::Listening));
                 return None;
             }
             if self.wake_pending {
                 self.wake_pending = false;
+                self.wake_pending_since_ns = None;
             }
             let phrase = if was_wake_pending && word == "status" {
                 "aion status"
@@ -229,4 +291,37 @@ impl Service for KeywordStt {
             bus.publish(Event::Listening(ListenState::Idle));
         }
     }
+}
+
+fn template_path(word: &str) -> String {
+    format!("/DATA/VOICE/{word}.PCM")
+}
+
+fn save_template(word: &str, pcm: &[i16]) -> Result<(), String> {
+    let _ = crate::desktop::fs::mkdir("/DATA/VOICE");
+    let mut bytes = Vec::with_capacity(pcm.len() * 2);
+    for sample in pcm {
+        bytes.extend_from_slice(&sample.to_le_bytes());
+    }
+    crate::desktop::fs::write_file(&template_path(word), &bytes)
+}
+
+fn load_templates(spotter: &mut Spotter) -> usize {
+    let mut loaded = 0;
+    for word in TRAIN_WORDS {
+        let Ok(bytes) = crate::desktop::fs::read_file(&template_path(word)) else {
+            continue;
+        };
+        if bytes.len() < 320 || bytes.len() % 2 != 0 {
+            continue;
+        }
+        let pcm: Vec<i16> = bytes
+            .chunks_exact(2)
+            .map(|sample| i16::from_le_bytes([sample[0], sample[1]]))
+            .collect();
+        if spotter.add_template(word, &pcm) {
+            loaded += 1;
+        }
+    }
+    loaded
 }

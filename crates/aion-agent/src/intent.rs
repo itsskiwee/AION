@@ -15,7 +15,13 @@ pub struct Intent {
 pub fn understand(text: &str) -> Option<Intent> {
     let normalized = normalize(text);
     let s = normalized.as_str();
-    let found = if [
+    let found = if let Some(expression) = calculator_expression(s) {
+        Some((
+            "calculate",
+            object1("expression", Value::String(expression)),
+            96,
+        ))
+    } else if [
         "open notes",
         "open my notes",
         "open the notes",
@@ -115,6 +121,22 @@ pub fn understand(text: &str) -> Option<Intent> {
             object1("action", Value::String("reboot".into())),
             98,
         ))
+    } else if s == "shutdown" || s == "shut down" || s == "power off" {
+        Some((
+            "power",
+            object1("action", Value::String("shutdown".into())),
+            98,
+        ))
+    } else if [
+        "volume down",
+        "turn volume down",
+        "make it quieter",
+        "quieter",
+        "down",
+    ]
+    .contains(&s)
+    {
+        Some(("set_volume", object1("level", Value::Number(25.0)), 92))
     } else if [
         "mute",
         "mute volume",
@@ -139,6 +161,18 @@ pub fn understand(text: &str) -> Option<Intent> {
         } else {
             None
         }
+    } else if [
+        "files",
+        "clock",
+        "monitor",
+        "settings",
+        "browser",
+        "calculator",
+        "terminal",
+    ]
+    .contains(&s)
+    {
+        Some(("open_app", object1("app", Value::String(s.into())), 96))
     } else {
         let aliases = [
             ("open notes", "open_app", "notes"),
@@ -211,7 +245,19 @@ fn edit_distance(a: &str, b: &str) -> usize {
 fn normalize(t: &str) -> String {
     let mut o = String::new();
     for c in t.chars().flat_map(char::to_lowercase) {
-        if c.is_alphanumeric() || c == ' ' || c == '/' || c == '.' || c == '_' || c == '-' {
+        if c.is_alphanumeric()
+            || c == ' '
+            || c == '/'
+            || c == '.'
+            || c == '_'
+            || c == '-'
+            || c == '+'
+            || c == '*'
+            || c == '%'
+            || c == '^'
+            || c == '('
+            || c == ')'
+        {
             o.push(c)
         } else if c == '\'' {
         } else {
@@ -219,6 +265,65 @@ fn normalize(t: &str) -> String {
         }
     }
     o.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn calculator_expression(text: &str) -> Option<String> {
+    let prefixes = [
+        "calculate ",
+        "compute ",
+        "evaluate ",
+        "what is ",
+        "whats ",
+        "what's ",
+        "open calculator and do ",
+        "open the calculator and do ",
+        "open calc and do ",
+        "open a calculator and do ",
+        "open a calc and do ",
+        "open calculator then do ",
+        "open calc then do ",
+        "open calculator and calculate ",
+        "open the calculator and calculate ",
+        "open a calculator and calculate ",
+        "open calc and calculate ",
+    ];
+    let tail = prefixes
+        .iter()
+        .find_map(|prefix| text.strip_prefix(prefix))?;
+    let spoken_math = alloc::format!(" {tail} ")
+        .replace(" multiplied by ", "*")
+        .replace(" divided by ", "/")
+        .replace(" times ", "*")
+        .replace(" plus ", "+")
+        .replace(" minus ", "-")
+        .replace(" zero ", " 0 ")
+        .replace(" one ", " 1 ")
+        .replace(" two ", " 2 ")
+        .replace(" three ", " 3 ")
+        .replace(" four ", " 4 ")
+        .replace(" five ", " 5 ")
+        .replace(" six ", " 6 ")
+        .replace(" seven ", " 7 ")
+        .replace(" eight ", " 8 ")
+        .replace(" nine ", " 9 ")
+        .replace(" ten ", " 10 ");
+    let tail = spoken_math.trim();
+    let tail = tail
+        .strip_suffix(" please")
+        .or_else(|| tail.strip_suffix(" for me"))
+        .unwrap_or(tail)
+        .trim();
+    let start = tail.find(|c: char| c.is_ascii_digit() || c == '.' || c == '(' || c == '-')?;
+    let expression = tail[start..].trim();
+    if expression.is_empty()
+        || !expression
+            .chars()
+            .all(|c| c.is_ascii_digit() || " +-*/%.^()".contains(c))
+        || !expression.chars().any(|c| "+-*/%^".contains(c))
+    {
+        return None;
+    }
+    Some(expression.into())
 }
 fn empty() -> Value {
     Value::Object(Vec::new())

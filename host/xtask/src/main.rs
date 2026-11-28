@@ -464,9 +464,14 @@ fn run(args: Vec<String>, testing: bool) -> Result<(), String> {
             },
         ]);
     }
+    // COM2 carries VoiceOS's MCP traffic. AION_MCP_CHARDEV overrides the
+    // backend (it must keep id=mcp), e.g. for a UDP transport.
+    let mcp_chardev = env::var("AION_MCP_CHARDEV").unwrap_or_else(|_| {
+        "socket,id=mcp,host=127.0.0.1,port=7778,server=on,wait=off,nodelay=on".into()
+    });
     c.args([
         "-chardev",
-        "socket,id=mcp,host=127.0.0.1,port=7778,server=on,wait=off",
+        mcp_chardev.as_str(),
         "-device",
         "isa-serial,chardev=mcp",
     ]);

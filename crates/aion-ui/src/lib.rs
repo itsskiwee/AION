@@ -294,7 +294,9 @@ impl Ui {
             UiCommand::OpenApp(n) => {
                 self.open_app(n);
             }
-            UiCommand::CloseApp => self.app = App::Home,
+            UiCommand::Calculate(_) => {}
+            UiCommand::CloseApp(_) => self.app = App::Home,
+            UiCommand::Browse(_) => {}
             UiCommand::ShowFiles(entries) => {
                 self.files = entries
                     .iter()

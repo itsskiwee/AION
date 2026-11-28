@@ -121,6 +121,9 @@ impl Host for KernelHost {
     fn call_tool(&mut self, name: &str, args_json: &str) -> (bool, String) {
         tools::call_tool(name, args_json)
     }
+    fn train_voice_commands(&mut self) {
+        crate::svc::stt::request_training();
+    }
     fn set_volume(&mut self, percent: u8) {
         crate::svc::audio::set_volume(percent);
     }

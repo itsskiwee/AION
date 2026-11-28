@@ -246,6 +246,15 @@ impl App for Calculator {
                 self.height = (*h).max(100);
                 true
             }
+            AppEvent::SetDisplay(value) => {
+                self.display = value.clone();
+                self.entry = value.clone();
+                self.accumulator = None;
+                self.pending = None;
+                self.replace = true;
+                self.error = false;
+                true
+            }
             AppEvent::Key {
                 ch,
                 code,

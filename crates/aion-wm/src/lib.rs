@@ -183,6 +183,11 @@ impl Desktop {
             }
         }
     }
+    pub fn send_focused_event(&mut self, event: AppEvent, host: &mut dyn Host) {
+        if let Some(id) = self.focused {
+            self.app_event(id, event, host);
+        }
+    }
     pub fn handle_input(
         &mut self,
         mouse: MouseInput,
@@ -741,10 +746,22 @@ fn draw_app_icon(p: &mut Painter, id: &str, x: i32, y: i32, size: i32) {
                 Rect::new(x + pad, folder_top + thick, s - 2 * pad, s / 2),
                 accent,
             );
-            p.fill(Rect::new(x + pad + 2, folder_top + thick + 2, s - 2 * pad - 4, thick), 0xffe27b);
-            p.fill(Rect::new(x + pad + 2, folder_top + thick * 2 + 3, s / 3, thick), 0xffefad);
+            p.fill(
+                Rect::new(x + pad + 2, folder_top + thick + 2, s - 2 * pad - 4, thick),
+                0xffe27b,
+            );
+            p.fill(
+                Rect::new(x + pad + 2, folder_top + thick * 2 + 3, s / 3, thick),
+                0xffefad,
+            );
             p.line(x + pad, folder_top, x + mid, folder_top, 0xfff0a0);
-            p.line(x + pad, folder_top + thick, x + s - pad, folder_top + thick, 0xffffbb);
+            p.line(
+                x + pad,
+                folder_top + thick,
+                x + s - pad,
+                folder_top + thick,
+                0xffffbb,
+            );
         }
         "editor" => {
             p.fill(Rect::new(x + q, y + pad, s - 2 * q, s - 2 * pad), 0xffffff);

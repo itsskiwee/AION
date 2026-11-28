@@ -1,8 +1,8 @@
 //! Pixel desktop service: owns the WM and bridges kernel events/framebuffer.
 use aion_abi::{Event, EventBus, Service, UiCommand};
-use aion_gui::{AppInfo, Host, Surface, WindowInfo};
+use aion_gui::{AppEvent, AppInfo, Host, Surface, WindowInfo};
 use aion_wm::{Desktop, MouseInput};
-use alloc::{boxed::Box, vec::Vec};
+use alloc::{boxed::Box, string::String, vec::Vec};
 use core::fmt::Write;
 
 pub fn create() -> Option<Box<dyn Service>> {
@@ -15,6 +15,7 @@ struct DesktopService {
     buttons: u8,
     dirty: bool,
     last_tick: u64,
+    notice: Option<(String, u64)>,
     surface: Surface,
 }
 impl DesktopService {
@@ -40,6 +41,7 @@ impl DesktopService {
             buttons: 0,
             dirty: true,
             last_tick: 0,
+            notice: None,
             surface: Surface::new(w as i32, h as i32),
         }
     }
@@ -81,16 +83,24 @@ impl DesktopService {
             }
         }
         let info = host.system_info();
-        let voiceos = host
-            .setting("voiceos.status")
-            .unwrap_or_else(|| "NO LINK".into());
-        self.desktop.set_status_text(&alloc::format!(
-            "NET {}  VOICEOS {}  {:02}:{:02}",
-            info.network,
-            voiceos,
-            info.clock.0,
-            info.clock.1
-        ));
+        let now = crate::hal::now_ns();
+        if let Some((message, until)) = &self.notice
+            && now < *until
+        {
+            self.desktop.set_status_text(message);
+        } else {
+            self.notice = None;
+            let voiceos = host
+                .setting("voiceos.status")
+                .unwrap_or_else(|| "NO LINK".into());
+            self.desktop.set_status_text(&alloc::format!(
+                "NET {}  VOICEOS {}  {:02}:{:02}",
+                info.network,
+                voiceos,
+                info.clock.0,
+                info.clock.1
+            ));
+        }
         let Some(bb) = crate::graphics::back_buffer() else {
             return;
         };
@@ -165,6 +175,21 @@ impl Service for DesktopService {
                 crate::desktop::set_voiceos_status(value);
                 self.dirty = true;
             }
+            Event::Notify { title, body } => {
+                self.notice = Some((
+                    alloc::format!("{}: {}", title, body),
+                    now.saturating_add(5_000_000_000),
+                ));
+                self.dirty = true;
+            }
+            Event::Listening(aion_abi::ListenState::Listening) => {
+                self.notice = Some(("LISTENING".into(), now.saturating_add(5_000_000_000)));
+                self.dirty = true;
+            }
+            Event::ToolFinished { result, .. } => {
+                self.notice = Some((result.text.clone(), now.saturating_add(5_000_000_000)));
+                self.dirty = true;
+            }
             Event::Key {
                 code,
                 pressed,
@@ -214,24 +239,102 @@ impl Service for DesktopService {
             }
             // VoiceOS / palette `open_app` and `close_app` drive desktop windows.
             Event::UiCommand(UiCommand::OpenApp(name)) => {
-                let id = match name.as_str() {
-                    "notes" => "editor",
-                    "monitor" => "taskmgr",
-                    "command prompt" | "cmd" | "shell" => "terminal",
-                    "home" => return,
-                    other => other,
-                };
-                if self.desktop.open(id).is_some() {
+                if name == "home" {
+                    return;
+                }
+                if self.desktop.open(app_id(name)).is_some() {
                     self.dirty = true;
                 }
             }
-            Event::UiCommand(UiCommand::CloseApp) => {
-                if let Some(id) = self.desktop.focused {
+            Event::UiCommand(UiCommand::Calculate(result)) => {
+                if self.desktop.open("calculator").is_some() {
+                    let mut host = self.host();
+                    self.desktop
+                        .send_focused_event(AppEvent::SetDisplay(result.clone()), &mut host);
+                    self.requests(host);
+                    self.dirty = true;
+                }
+            }
+            Event::UiCommand(UiCommand::CloseApp(name)) => {
+                // Close the named app's windows, not whatever has focus.
+                let ids: Vec<u32> = if name.is_empty() {
+                    self.desktop.focused.into_iter().collect()
+                } else {
+                    let app = app_id(name);
+                    self.desktop
+                        .windows
+                        .iter()
+                        .filter(|w| w.app.id() == app)
+                        .map(|w| w.id)
+                        .collect()
+                };
+                for id in ids {
                     self.desktop.close(id);
                     self.dirty = true;
                 }
             }
+            Event::UiCommand(UiCommand::Browse(url)) => {
+                let existing = self
+                    .desktop
+                    .windows
+                    .iter()
+                    .rev()
+                    .find(|w| w.app.id() == "browser")
+                    .map(|w| w.id);
+                let opened = match existing {
+                    Some(id) => {
+                        self.desktop.focus(id);
+                        true
+                    }
+                    None => self.desktop.open("browser").is_some(),
+                };
+                if opened {
+                    let mut host = self.host();
+                    self.desktop
+                        .send_focused_event(AppEvent::Navigate(url.clone()), &mut host);
+                    self.requests(host);
+                    self.dirty = true;
+                }
+            }
+            Event::UiCommand(UiCommand::Type(text)) => {
+                // Replay as key presses so any app (editor, terminal, browser
+                // address bar) receives it like typed input.
+                let mut host = self.host();
+                for ch in text.chars() {
+                    let (code, ch) = match ch {
+                        '\n' => (aion_abi::keys::ENTER, None),
+                        c => (0, Some(c)),
+                    };
+                    for pressed in [true, false] {
+                        self.desktop.send_focused_event(
+                            AppEvent::Key {
+                                code,
+                                ch,
+                                pressed,
+                                ctrl: false,
+                                shift: false,
+                                alt: false,
+                            },
+                            &mut host,
+                        );
+                    }
+                }
+                self.requests(host);
+                self.dirty = true;
+            }
             _ => {}
         }
+    }
+}
+
+/// Map spoken/tool app names onto desktop app ids.
+fn app_id(name: &str) -> &str {
+    match name {
+        "notes" | "text editor" | "notepad" => "editor",
+        "monitor" | "task manager" => "taskmgr",
+        "command prompt" | "cmd" | "shell" => "terminal",
+        "file manager" | "file explorer" => "files",
+        "web browser" | "internet" => "browser",
+        other => other,
     }
 }

@@ -314,6 +314,10 @@ pub enum AppEvent {
         w: i32,
         h: i32,
     },
+    /// Set an app's primary display to a computed result.
+    SetDisplay(String),
+    /// Load a URL (browser).
+    Navigate(String),
     Focus(bool),
 }
 
@@ -443,6 +447,8 @@ pub trait Host {
     fn call_tool(&mut self, _name: &str, _args_json: &str) -> (bool, String) {
         (false, "tools not available".into())
     }
+    /// Start one-time enrollment of the built-in offline wake word and commands.
+    fn train_voice_commands(&mut self) {}
     fn set_volume(&mut self, _percent: u8) {}
     /// "reboot" or "shutdown".
     fn power(&mut self, _action: &str) {}

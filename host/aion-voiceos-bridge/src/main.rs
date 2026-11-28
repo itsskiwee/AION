@@ -9,8 +9,36 @@ use std::{
     process,
     sync::{Arc, Mutex},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+/// Bridge diagnostics go to stderr and to %TEMP%\aion-voiceos-bridge.log,
+/// because VoiceOS does not surface an integration's stderr.
+macro_rules! blog {
+    ($($arg:tt)*) => { log_line(&format!($($arg)*)) };
+}
+
+fn log_line(message: &str) {
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let (secs, millis) = ((ms / 1000) % 86_400, ms % 1000);
+    let stamp = format!(
+        "{:02}:{:02}:{:02}.{millis:03}Z",
+        secs / 3600,
+        secs / 60 % 60,
+        secs % 60
+    );
+    eprintln!("aion-bridge: {message}");
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(env::temp_dir().join("aion-voiceos-bridge.log"))
+    {
+        let _ = writeln!(file, "{stamp} [{}] {message}", process::id());
+    }
+}
 
 struct MockHost;
 
@@ -205,7 +233,7 @@ fn run_mock() {
             continue;
         }
         let notification = line.contains("\"method\":\"notifications/initialized\"");
-        let response = aion_mcp::rpc::handle(&mut host, &line);
+        let response = aion_mcp::rpc::handle(&mut host, line);
         // MCP notifications do not receive a JSON-RPC response.
         if notification || response == "null" {
             continue;
@@ -220,8 +248,8 @@ fn run_mock() {
 /// Host side of the COM2 link. QEMU's Windows socket chardev only refills the
 /// guest UART (14-byte FIFO trigger) when new data reaches the socket, so a
 /// request written in one burst trickles in at about 14 bytes per second.
-/// Writing FIFO-sized chunks, and nudging with empty lines (ignored by the
-/// guest) while waiting, keeps a round trip near 0.1 s.
+/// Writing FIFO-sized chunks keeps a round trip well under a second. Nothing
+/// may be written while a reply is in flight (see `request`).
 struct Link {
     stream: TcpStream,
     pending: Vec<u8>,
@@ -296,8 +324,10 @@ impl Link {
                         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                     ) =>
                 {
-                    // Nudge QEMU to move any bytes still queued in the socket.
-                    self.stream.write_all(b"\n")?;
+                    // Just keep waiting. Writing anything while the guest is
+                    // replying (e.g. "\n" nudges) stalls QEMU's Windows socket
+                    // output: measured 19-22 s per reply with nudges, 0.3 s
+                    // without.
                 }
                 Err(e) => return Err(e),
             }
@@ -306,7 +336,7 @@ impl Link {
 
     /// Detect a dead socket (e.g. the VM restarted) before sending a request.
     fn probe(&mut self) -> io::Result<()> {
-        self.stream.write_all(b"\n")?;
+        // Read-only: a closed or reset socket shows up as EOF or an error.
         self.stream.set_nonblocking(true)?;
         let mut buffer = [0u8; 1024];
         let result = self.stream.read(&mut buffer);
@@ -386,21 +416,28 @@ fn run_serial(address: &str) -> io::Result<()> {
         thread::spawn(move || {
             let mut beat = 0u64;
             loop {
-                {
-                    let mut guard = link.lock().unwrap_or_else(|e| e.into_inner());
+                // Never make a tool call wait behind a heartbeat: skip this
+                // beat if a request currently holds the link.
+                if let Ok(mut guard) = link.try_lock() {
                     if guard.is_none()
                         && let Ok(fresh) = Link::connect(&target)
                     {
-                        eprintln!("aion-bridge: connected to AION at {target}");
+                        blog!("connected to AION at {target}");
                         *guard = Some(fresh);
                     }
                     if let Some(active) = guard.as_mut() {
                         beat += 1;
                         let ping =
                             format!(r#"{{"jsonrpc":"2.0","id":"hb-{beat}","method":"ping"}}"#);
-                        if let Err(err) = active.request(&ping, Duration::from_secs(5)) {
-                            eprintln!("aion-bridge: link lost ({err}); will retry");
-                            *guard = None;
+                        match active.request(&ping, Duration::from_secs(2)) {
+                            // A slow reply is not a dead link. Reconnecting is what
+                            // is slow: QEMU on Windows takes seconds to notice the
+                            // old client is gone before it serves the new one.
+                            Err(err) if err.kind() != io::ErrorKind::TimedOut => {
+                                blog!("link lost ({err}); will retry");
+                                *guard = None;
+                            }
+                            _ => {}
                         }
                     }
                 }
@@ -419,19 +456,28 @@ fn run_serial(address: &str) -> io::Result<()> {
         if line.trim().is_empty() {
             continue;
         }
-        let method = method_of(&line);
+        let received = Instant::now();
+        let method = method_of(line);
         let handled_here = method.as_deref().is_some_and(|m| {
             matches!(m, "initialize" | "ping" | "tools/list") || m.starts_with("notifications/")
         });
+        blog!(
+            "<- {} id={} ({} bytes){}",
+            method.as_deref().unwrap_or("?"),
+            message_id(line).as_deref().unwrap_or("-"),
+            line.len(),
+            if handled_here { " local" } else { "" }
+        );
         let response = if handled_here {
-            let response = aion_mcp::rpc::handle(&mut local, &line);
+            let response = aion_mcp::rpc::handle(&mut local, line);
             (response != "null").then_some(response)
         } else {
-            forward(&link, &target, &line)
+            forward(&link, &target, line)
         };
         if let Some(response) = response {
             writeln!(stdout, "{response}")?;
             stdout.flush()?;
+            blog!("-> replied in {} ms total", received.elapsed().as_millis());
         }
     }
     Ok(())
@@ -439,7 +485,11 @@ fn run_serial(address: &str) -> io::Result<()> {
 
 fn forward(link: &Mutex<Option<Link>>, target: &str, line: &str) -> Option<String> {
     let id = message_id(line);
+    let waited = Instant::now();
     let mut guard = link.lock().unwrap_or_else(|e| e.into_inner());
+    if waited.elapsed() > Duration::from_millis(50) {
+        blog!("waited {} ms for the link", waited.elapsed().as_millis());
+    }
     // One retry covers a stale socket from a restarted VM: a failed connect or
     // probe means the request never reached the guest, so resending is safe.
     for _ in 0..2 {
@@ -447,7 +497,7 @@ fn forward(link: &Mutex<Option<Link>>, target: &str, line: &str) -> Option<Strin
             match Link::connect(target) {
                 Ok(fresh) => *guard = Some(fresh),
                 Err(err) => {
-                    eprintln!("aion-bridge: cannot reach AION at {target}: {err}");
+                    blog!("cannot reach AION at {target}: {err}");
                     return id.map(|id| {
                         tool_error(
                             &id,
@@ -459,15 +509,23 @@ fn forward(link: &Mutex<Option<Link>>, target: &str, line: &str) -> Option<Strin
         }
         let active = guard.as_mut()?;
         if let Err(err) = active.probe() {
-            eprintln!("aion-bridge: stale link ({err}); reconnecting");
+            blog!("stale link ({err}); reconnecting");
             *guard = None;
             continue;
         }
         // Long timeout: some tools wait for an on-screen confirmation.
+        let started = Instant::now();
         return match active.request(line, Duration::from_secs(120)) {
-            Ok(reply) => reply,
+            Ok(reply) => {
+                blog!(
+                    "call id={} answered by AION in {} ms",
+                    id.as_deref().unwrap_or("-"),
+                    started.elapsed().as_millis()
+                );
+                reply
+            }
             Err(err) => {
-                eprintln!("aion-bridge: {err}");
+                blog!("{err}");
                 if err.kind() != io::ErrorKind::TimedOut {
                     *guard = None;
                 }

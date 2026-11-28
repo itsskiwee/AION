@@ -163,8 +163,15 @@ pub enum Event {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UiCommand {
     OpenApp(String),
-    CloseApp,
-    ShowMessage { title: String, body: String },
+    Calculate(String),
+    /// Close every window of the named app ("" = the focused window).
+    CloseApp(String),
+    /// Open AION's browser (reusing an open one) and load a URL or search.
+    Browse(String),
+    ShowMessage {
+        title: String,
+        body: String,
+    },
     Scroll(i32),
     Type(String),
     ShowFiles(Vec<(String, usize)>),

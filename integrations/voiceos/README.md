@@ -35,7 +35,7 @@ QEMU instance, expose COM2 as a local TCP socket by adding these QEMU arguments
 if your launcher does not already include them:
 
 ```text
--chardev socket,id=mcp,host=127.0.0.1,port=7778,server=on,wait=off
+-chardev socket,id=mcp,host=127.0.0.1,port=7778,server=on,wait=off,nodelay=on
 -device isa-serial,chardev=mcp
 ```
 
@@ -53,3 +53,12 @@ when the VM starts or restarts, and pings every 15 s to keep the VOICEOS
 status indicator lit. Requests are written in 14-byte chunks because QEMU's
 Windows socket backend otherwise feeds the guest UART at ~14 bytes/second. Use `--mock` for the local demo instead. HTTP integration is pending
 the authenticated `/mcp` endpoint.
+
+Routine AION tools such as opening apps, listing files, changing volume, and
+saving notes are marked non-destructive so VoiceOS can call them directly.
+The MCP server also tells clients to execute those clear routine requests
+without a spoken “continue” check.
+Reboot, shutdown, and launching installed ELF programs remain marked for
+confirmation. If VoiceOS asks “continue?” before every routine call, review the
+AION integration's confirmation or permission-bypass setting in VoiceOS; the
+approval prompt is owned by the VoiceOS client, not this bridge.

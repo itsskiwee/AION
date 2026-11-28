@@ -267,6 +267,11 @@ impl App for Browser {
                 self.layout();
                 true
             }
+            AppEvent::Navigate(url) => {
+                self.address_focus = false;
+                self.navigate(url, host, true);
+                true
+            }
             AppEvent::Tick { .. } => {
                 if let Some(id) = self.request {
                     match host.http_poll(id) {
