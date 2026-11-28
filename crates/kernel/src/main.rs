@@ -90,13 +90,6 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     serial_write(" managed=0x");
     serial_hex(allocator.managed_bytes());
     serial_write("\n");
-    let location = info.location();
-    panic_screen::fatal(
-        "Kernel panic",
-        location.map_or("(unknown)", |value| value.file()),
-        location.map_or(0, |value| value.line()),
-        &[],
-    );
     let root_physical = info.page_table_root_physical;
     validate_paging_root(root_physical);
     // Direct physical map + heap, before graphics (which allocates its back
