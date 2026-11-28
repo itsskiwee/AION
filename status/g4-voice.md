@@ -1,15 +1,15 @@
-# G4 VOICE — updated 2026-11-28
-Round 4 progress: step 1 committed as `aa6aa56`; steps 2–3 committed as `b330534`; step 4 committed as `bf2ab24` after six audio tests and a kernel check. Step 5 Windows checklist and DirectSound voice tuning are checked and committed on `agent/g4-voice`. All five steps are complete on this branch; VOICE-08 remains deferred until steps 1–4 are merged to main.
+# G4 Browser — Round 5
 
-G6 event contract: `Event::Status { key: &'static str, value: String }` is additive in `aion-abi`; audio publishes key `audio`, and STT publishes key `stt`.
+Done: Built `aion-browser` with an AION home/help/search page, address toolbar, history navigation, host-polled HTTP(S), `file://` reads, and browser keyboard/mouse/scroll interaction. Added a lenient HTML tokenizer and indexed DOM tree with attributes, comments, doctype, raw script/style handling, implicit closes, and common/numeric entities. Added default styles, inline and stylesheet declaration support, block/word-wrapped layout, headings, links, lists, preformatted text, rules, image placeholders, and form control placeholders. Cached display list paints visible page contents and a proportional scrollbar.
 
-Merged: VOICE-06 service `04e53ed`; VOICE-04 keyword features/recording path and VOICE-05 HDA scaffold `44dba19` (EAPD verb correction `47225e8`). Added `aion_audio::hda` with PCI HDA discovery, reset/STATESTS wait, 256-entry CORB/RIRB DMA rings, immediate-command fallback, codec/function-group/widget/pin/connection discovery, route walking, endpoint power/pin/amp setup, and four-entry cyclic input/output streams with LPIB reads. `svc/audio.rs` probes HDA, starts duplex capture/playback, queues a boot chime, emits mic levels and VAD utterances, implements `AudioDevice`, and exposes volume/earcon controls. STT consumes utterances, has a `record <word or phrase>` serial-hex workflow and importer, and uses log-mel MFCCs with CMN, deltas and acceleration for DTW. `cargo test -p aion-audio -p aion-ml` and `cargo check -p aion-kernel --target x86_64-unknown-none` pass. QEMU is not installed in this environment; Windows hardware validation remains outstanding.
-Done: VOICE-01 (merged): initial DSP/tensor/keyword foundations with 7 host tests and clean clippy. VOICE-02: scalar stereo downmix, windowed-sinc 48k/16k resampler, adaptive energy/ZCR VAD with pre-roll/hangover, procedural earcons, soft clip mixer. Partial VOICE-03: scalar matmul, conv1d k=3, layer norm, GELU, softmax, KV cache, f16/q8_0 decode, 80-bin Whisper-style log-mel frontend. Partial VOICE-04: MFCC-style features and DTW templates; Round 4 replaces the voiced-audio `open` fallback with owner-trained templates. Latest merged: log-mel/tensor ops commit a71cd5f.
-Next: owner runs the Round 4 Windows check below after the G4 commits are merged. Continue VOICE-08 only after steps 1–4 land on main, Windows audio validation, and G2 model retrieval hook.
-Needs: QEMU is unavailable here; speaker, microphone and training validation require the owner's Windows PC.
+Doing: Final integration check and merge.
 
-## Round 4 Windows owner check
+Next: G3/owner validation of live HTTP and HTTPS through `Host::http_request`/`http_poll`; continue CSS/layout coverage as the network comes online.
 
-On Windows, run `cargo xtask run` with microphone access enabled for desktop apps. In the serial window/log, confirm `AION: AUDIO_READY`; hear the boot chime from the selected output device; watch the `MIC:` meter move while speaking and settle to zero when quiet. Type `train`, then say each of the 12 prompted words in order and confirm each `Saved WORD` notification (serial logs the hex PCM template). Finally say **“open notes”** and confirm NOTES opens and the transcript/tool result appears in the activity log. The status bar/monitor should report the detected `HDA vendor:device out+in` and the STT template count/last latency.
+Needs: None from the GUI contract. HTTPS and external-site rendering depend on the G3 host network implementation.
 
-The Windows QEMU launch uses `-audiodev dsound,id=a0,in.voices=1,out.voices=1` with `intel-hda` and `hda-duplex`; explicit voice counts keep DirectSound capture and playback endpoints available together. If either endpoint fails to open, check Windows desktop-app microphone privacy and QEMU's DirectSound backend before retesting.
+Snapshots: `browser-home.png`, `browser-example.png`, `browser-wiki.png` in `build/ui-snapshots/`.
+
+Verification: `cargo test -p aion-browser` passes, including malformed HTML, snapshots, plain-word search routing, and a 200 KB parse/layout assertion below 100 ms. `cargo check -p aion-browser --target x86_64-unknown-none` passes. `cargo xtask check` passes; workspace emits existing non-fatal warnings.
+
+Historical: Round 4 G4 voice work remains in the commits preceding this browser task; voice is paused for Round 5.
