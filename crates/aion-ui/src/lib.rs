@@ -439,6 +439,14 @@ impl Ui {
             }
             Event::ToolStarted(call) => {
                 self.last_tool = alloc::format!("Running {}", call.name);
+                if call.name == "take_note"
+                    && let Ok(aion_abi::json::Value::Object(fields)) =
+                        aion_abi::json::parse(&call.args_json)
+                    && let Some((_, aion_abi::json::Value::String(note))) =
+                        fields.iter().find(|(name, _)| name == "text")
+                {
+                    self.add_note(note);
+                }
                 self.cards.push(UiCard {
                     card: Card::Text {
                         title: alloc::string::String::from("TOOL RUNNING"),
