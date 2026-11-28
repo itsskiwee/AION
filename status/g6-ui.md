@@ -8,9 +8,10 @@
 - Implemented Settings tabs for display color, sound, network, time, VoiceOS, system information and confirmed power actions.
 - Implemented Task Manager applications and performance views, Clock hands/digital time and About system summary.
 - Added snapshots for all apps and a separate Task Manager performance view.
+- Merged system apps and widget refinements into `main` as `9198890` after the rebased `cargo xtask check` passed.
 
 ## Doing
-- Rebasing and preparing the system apps for the second merge.
+- Nothing.
 
 ## Next
 - Activity remains a stretch item and is not implemented in this pass.
