@@ -107,15 +107,29 @@ pub enum Event {
     },
     /// Typed text from the command palette.
     PaletteText(String),
+    /// PS/2 set-1 scan code; `character` is the decoded ASCII byte, if any.
     Key {
         code: u8,
         pressed: bool,
+        extended: bool,
+        character: Option<u8>,
     },
+    /// UI actions requested by tools (open_app, show_message, ...), handled
+    /// by the UI service.
+    UiCommand(UiCommand),
     Pointer {
         dx: i32,
         dy: i32,
         buttons: u8,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UiCommand {
+    OpenApp(String),
+    CloseApp,
+    ShowMessage { title: String, body: String },
+    Scroll(i32),
 }
 
 pub trait EventBus {

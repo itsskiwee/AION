@@ -1,6 +1,8 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 use aion_boot_protocol::{BootInfo, MemoryRegion, MemoryType};
 use aion_x86_io::{serial_byte, serial_init};
 use core::{fmt::Write, panic::PanicInfo};
@@ -10,20 +12,26 @@ mod boot_files;
 mod emergency_stack;
 mod firmware_mapping;
 pub mod graphics;
+mod hal;
 mod idt;
 mod input;
 mod interrupt_controller;
+mod irq;
 mod keyboard;
+mod mm;
 mod mouse;
 mod page_allocator;
 mod paging;
+mod pci;
 mod pic;
 mod shell;
+mod svc;
 mod timer;
 #[cfg(target_arch = "x86_64")]
 mod user_process;
 
-static mut PAGE_ALLOCATOR: page_allocator::PageAllocator = page_allocator::PageAllocator::new();
+pub(crate) static mut PAGE_ALLOCATOR: page_allocator::PageAllocator =
+    page_allocator::PageAllocator::new();
 
 #[unsafe(no_mangle)]
 extern "C" fn _start(boot_info: *const BootInfo) -> ! {
@@ -78,6 +86,43 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     serial_write("\n");
     let root_physical = info.page_table_root_physical;
     validate_paging_root(root_physical);
+    // Direct physical map + heap, before graphics (which allocates its back
+    // buffer from the heap) and before user address spaces copy the upper half.
+    let top_of_memory = regions
+        .iter()
+        .map(|region| region.physical_base.saturating_add(region.length))
+        .max()
+        .unwrap_or(0);
+    if let Err(reason) = mm::install_physical_map(root_physical, top_of_memory) {
+        serial_write("AION: PHYS_MAP_FAILED reason=");
+        serial_line(reason);
+        halt();
+    }
+    let heap_target = (allocator.free_bytes() / 2).clamp(64 << 20, 1 << 30);
+    match mm::init_heap(heap_target) {
+        Ok(bytes) => {
+            let mut check = alloc::vec::Vec::with_capacity(1024);
+            check.extend(0u32..1024);
+            let text = alloc::format!("{}", check.iter().sum::<u32>());
+            let boxed = alloc::boxed::Box::new(text.len());
+            let _ = writeln!(
+                SerialWriter,
+                "AION: HEAP_READY bytes={} phys_map_end=0x{:x} selftest={}",
+                bytes,
+                mm::phys_map_end(),
+                if text == "523776" && *boxed == 6 {
+                    "ok"
+                } else {
+                    "FAIL"
+                }
+            );
+        }
+        Err(reason) => {
+            serial_write("AION: HEAP_FAILED reason=");
+            serial_line(reason);
+            halt();
+        }
+    }
     let kernel_bytes = info.kernel_size.div_ceil(4096) * 4096;
     let stack_bytes = info.stack_size;
     let framebuffer_format = info.framebuffer_format;
@@ -226,6 +271,11 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
         }
         serial_line("AION: SPURIOUS_IRQ_RETURNED");
     }
+    hal::init();
+    pci::init();
+    hal::self_test();
+    let com2 = aion_x86_io::com2_init();
+    let _ = writeln!(SerialWriter, "AION: COM2 present={}", u8::from(com2));
     timer::initialize();
     let devices = input::initialize();
     serial_line(if devices.mouse {
@@ -258,30 +308,71 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     shell.start();
     #[cfg(feature = "test-input")]
     input::inject_test_samples();
+    let mut services = svc::Services::start();
+    let (heap_used, heap_free) = mm::heap_usage();
+    let _ = writeln!(
+        SerialWriter,
+        "AION: MEM managed={} free={} heap_used={} heap_free={}",
+        mm::allocator().managed_bytes(),
+        mm::allocator().free_bytes(),
+        heap_used,
+        heap_free
+    );
     let mut reported_ticks = timer::ticks();
     loop {
-        match input::wait_event() {
-            Ok(Some(event @ input::Event::Key(_))) => shell.handle(event, root_physical),
-            Ok(Some(input::Event::Pointer(event))) => {
-                let _ = writeln!(
-                    SerialWriter,
-                    "AION: POINTER dx={} dy={} buttons={}",
-                    event.dx, event.dy, event.buttons
-                );
-            }
-            Ok(_) => {}
-            Err(error) => serial_line(match error {
-                input::Error::ControllerLost => {
-                    serial_line("AION: KEYBOARD_CONTROLLER_LOST");
-                    graphics::print(format_args!("Keyboard: controller unavailable.\n"));
-                    "AION: INPUT_DEGRADED"
+        let mut busy = false;
+        loop {
+            match input::poll_event() {
+                Ok(Some(event)) => {
+                    busy = true;
+                    match event {
+                        input::Event::Key(key) => {
+                            // F12 toggles the developer text console.
+                            if key.pressed && !key.extended && key.scan_code == 0x58 {
+                                let visible = !graphics::console_visible();
+                                graphics::set_console_visible(visible);
+                                if visible {
+                                    shell.start();
+                                }
+                            } else if graphics::console_visible() {
+                                shell.handle(event, root_physical);
+                            }
+                            services.publish(aion_abi::Event::Key {
+                                code: key.scan_code,
+                                pressed: key.pressed,
+                                extended: key.extended,
+                                character: key.character,
+                            });
+                        }
+                        input::Event::Pointer(pointer) => {
+                            let _ = writeln!(
+                                SerialWriter,
+                                "AION: POINTER dx={} dy={} buttons={}",
+                                pointer.dx, pointer.dy, pointer.buttons
+                            );
+                            services.publish(aion_abi::Event::Pointer {
+                                dx: i32::from(pointer.dx),
+                                dy: i32::from(pointer.dy),
+                                buttons: pointer.buttons,
+                            });
+                        }
+                    }
                 }
-                input::Error::KeyboardData => "AION: KEYBOARD_DATA_ERROR",
-                input::Error::MouseData => "AION: MOUSE_DATA_ERROR",
-                input::Error::KeyboardOverflow => "AION: KEYBOARD_QUEUE_OVERFLOW",
-                input::Error::MouseOverflow => "AION: MOUSE_QUEUE_OVERFLOW",
-            }),
+                Ok(None) => break,
+                Err(error) => serial_line(match error {
+                    input::Error::ControllerLost => {
+                        serial_line("AION: KEYBOARD_CONTROLLER_LOST");
+                        graphics::print(format_args!("Keyboard: controller unavailable.\n"));
+                        "AION: INPUT_DEGRADED"
+                    }
+                    input::Error::KeyboardData => "AION: KEYBOARD_DATA_ERROR",
+                    input::Error::MouseData => "AION: MOUSE_DATA_ERROR",
+                    input::Error::KeyboardOverflow => "AION: KEYBOARD_QUEUE_OVERFLOW",
+                    input::Error::MouseOverflow => "AION: MOUSE_QUEUE_OVERFLOW",
+                }),
+            }
         }
+        busy |= services.run_once(hal::now_ns());
         let ticks = timer::ticks();
         if ticks != reported_ticks {
             if reported_ticks == 0 && ticks != 0 {
@@ -291,6 +382,9 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
                 serial_line("AION: TIMER_ALIVE");
             }
             reported_ticks = ticks;
+        }
+        if !busy {
+            input::idle_wait(svc::take_wake);
         }
     }
 }

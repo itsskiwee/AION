@@ -500,6 +500,10 @@ fn cleanup(kernel_root: u64) {
     let count = unsafe { PROCESS_OWNED_COUNT };
     let owned = unsafe { &*ptr::addr_of!(PROCESS_OWNED) };
     let allocator = unsafe { &mut *ptr::addr_of_mut!(super::PAGE_ALLOCATOR) };
+    // Kernel allocations made while the process existed (MMIO page tables,
+    // DMA buffers) are not the process's; check only that every page it
+    // owned came back.
+    let before_free = allocator.allocated_bytes();
     for &page in owned.iter().take(count) {
         if allocator.free_page(page).is_err() {
             serial_line("AION: USER_PAGE_FREE_FAILED");
@@ -512,7 +516,9 @@ fn cleanup(kernel_root: u64) {
         PROCESS_SEGMENT_COUNT = 0;
         asm!("mov cr3, {root}", root = in(reg) kernel_root, options(nostack, preserves_flags));
     }
-    let restored = allocator.allocated_bytes() == unsafe { PROCESS_BASELINE_ALLOCATED };
+    let restored = before_free.checked_sub(allocator.allocated_bytes())
+        == Some(count as u64 * 4096)
+        && allocator.allocated_bytes() >= unsafe { PROCESS_BASELINE_ALLOCATED };
     serial_line(if restored {
         "AION: USER_MEMORY_RECLAIMED"
     } else {

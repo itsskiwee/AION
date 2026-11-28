@@ -124,6 +124,35 @@ impl Input {
 
 static mut INPUT: Input = Input::new();
 
+/// Non-blocking: take the next queued input event, if any.
+pub fn poll_event() -> Result<Option<Event>, Error> {
+    // SAFETY: CLI excludes the keyboard/mouse IRQ handlers on the boot CPU
+    // while the queue is borrowed; the previous IF state is restored.
+    unsafe {
+        asm!("cli", options(nostack));
+        let result = (*ptr::addr_of_mut!(INPUT)).pop();
+        asm!("sti", options(nostack));
+        result
+    }
+}
+
+/// Halt until the next interrupt unless input is already queued or
+/// `wake_pending` reports work. Checked with IF clear, so an interrupt that
+/// arrives after the check still ends the HLT (STI's one-instruction shadow).
+pub fn idle_wait(wake_pending: impl FnOnce() -> bool) {
+    // SAFETY: as in `poll_event`; STI;HLT is the standard race-free idle.
+    unsafe {
+        asm!("cli", options(nostack));
+        let queued = (*ptr::addr_of!(INPUT)).len != 0 || (*ptr::addr_of!(INPUT)).errors != 0;
+        if queued || wake_pending() {
+            asm!("sti", options(nostack));
+        } else {
+            asm!("sti; hlt", options(nostack));
+        }
+    }
+}
+
+#[allow(dead_code)]
 pub fn wait_event() -> Result<Option<Event>, Error> {
     // SAFETY: CLI excludes both interrupt gates on the single boot CPU. The
     // borrow ends before enabling IRQs. STI delays delivery through HLT.

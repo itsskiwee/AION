@@ -60,6 +60,8 @@ if (-not $NoNet) {
     # MCP server for VoiceOS: http://localhost:7777/mcp
     $qargs += @('-netdev', 'user,id=n0,hostfwd=tcp::7777-:7777', '-device', 'virtio-net-pci,netdev=n0')
 }
+# COM2 = AION's MCP channel for VoiceOS (aion-voiceos-bridge --serial 127.0.0.1:7778).
+$qargs += @('-chardev', 'socket,id=mcp,host=127.0.0.1,port=7778,server=on,wait=off', '-device', 'isa-serial,chardev=mcp')
 if (-not $NoAudio) {
     $qargs += @('-audiodev', 'dsound,id=a0', '-device', 'intel-hda', '-device', 'hda-duplex,audiodev=a0')
 }

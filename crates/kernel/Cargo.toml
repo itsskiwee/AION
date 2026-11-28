@@ -18,3 +18,13 @@ test-allocator = []
 [dependencies]
 aion-x86-io = { path = "../x86-io" }
 aion-boot-protocol = { path = "../boot-protocol" }
+aion-hal = { path = "../aion-hal" }
+aion-abi = { path = "../aion-abi" }
+aion-nic = { path = "../aion-nic" }
+aion-net = { path = "../aion-net" }
+aion-audio = { path = "../aion-audio" }
+aion-ml = { path = "../aion-ml" }
+aion-agent = { path = "../aion-agent" }
+aion-mcp = { path = "../aion-mcp" }
+aion-ui = { path = "../aion-ui" }
+linked_list_allocator = { version = "0.10", default-features = false, features = ["use_spin"] }

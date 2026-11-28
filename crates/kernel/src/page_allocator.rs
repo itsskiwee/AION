@@ -138,6 +138,61 @@ impl PageAllocator {
         Some(address)
     }
 
+    /// Allocate `pages` physically contiguous pages aligned to `align` bytes
+    /// (a power of two, at least 4096) that end at or below `max_address`.
+    pub fn allocate_contiguous(&mut self, pages: u64, align: u64, max_address: u64) -> Option<u64> {
+        let length = pages.checked_mul(PAGE_SIZE)?;
+        let align = align.max(PAGE_SIZE);
+        if pages == 0 || !align.is_power_of_two() {
+            return None;
+        }
+        for index in 0..self.free_count {
+            let range = self.free[index];
+            let start = range.start.checked_add(align - 1)? & !(align - 1);
+            let Some(end) = start.checked_add(length) else {
+                continue;
+            };
+            if end > range.end || end > max_address {
+                continue;
+            }
+            // Carve [start, end) out of the free range.
+            if start == range.start && end == range.end {
+                self.remove_free(index);
+            } else if start == range.start {
+                self.free[index].start = end;
+            } else if end == range.end {
+                self.free[index].end = start;
+            } else {
+                if self.free_count == MAX_RANGES {
+                    return None;
+                }
+                for current in (index + 1..self.free_count).rev() {
+                    self.free[current + 1] = self.free[current];
+                }
+                self.free[index].end = start;
+                self.free[index + 1] = Range {
+                    start: end,
+                    end: range.end,
+                };
+                self.free_count += 1;
+            }
+            if self.push_allocated(Range { start, end }).is_err() {
+                let _ = self.push_free(Range { start, end });
+                return None;
+            }
+            return Some(start);
+        }
+        None
+    }
+
+    /// Return a run previously obtained from `allocate_contiguous`.
+    pub fn free_contiguous(&mut self, start: u64, pages: u64) -> Result<(), Error> {
+        for page in 0..pages {
+            self.free_page(start + page * PAGE_SIZE)?;
+        }
+        Ok(())
+    }
+
     pub fn free_page(&mut self, address: u64) -> Result<(), Error> {
         if address & (PAGE_SIZE - 1) != 0 {
             return Err(Error::InvalidPage);

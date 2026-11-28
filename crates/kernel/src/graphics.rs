@@ -7,11 +7,7 @@
 //! very slow). It keeps the characters on screen in a small text buffer and
 //! redraws from that when it scrolls.
 
-use crate::{
-    firmware_mapping::Window,
-    page_allocator::{PHYSICAL_ADDRESS_LIMIT, PageAllocator},
-    paging,
-};
+use crate::page_allocator::PageAllocator;
 use aion_boot_protocol::{BootInfo, FramebufferFormat};
 use core::fmt::{self, Write};
 use core::ptr;
@@ -22,15 +18,16 @@ static FONT: &[u8; 4096] = include_bytes!("font8x16.bin");
 const GLYPH_WIDTH: usize = 8;
 const GLYPH_HEIGHT: usize = 16;
 
-const BUFFER_WIDTH: usize = 1024;
-const BUFFER_HEIGHT: usize = 768;
-const MAX_BUFFER_PIXELS: usize = BUFFER_WIDTH * BUFFER_HEIGHT;
-const MAX_BACK_BUFFER_PAGES: usize = MAX_BUFFER_PIXELS * core::mem::size_of::<u32>() / 4096;
+/// Largest surface: 3840x2160. The back buffer comes from the kernel heap.
+const BUFFER_WIDTH: usize = 3840;
+const BUFFER_HEIGHT: usize = 2160;
 const PAGE_SIZE: usize = 4096;
 
-/// Largest text grid kept in memory: 1600x1200 at 8x16 cells.
-const MAX_COLUMNS: usize = 200;
-const MAX_ROWS: usize = 75;
+/// Largest text grid kept in memory: 3840x2160 at 8x16 cells.
+const MAX_COLUMNS: usize = 480;
+const MAX_ROWS: usize = 135;
+
+static mut CONSOLE_VISIBLE: bool = true;
 
 const FOREGROUND: Rgb = Rgb(0xaa, 0xaa, 0xaa);
 const BACKGROUND: Rgb = Rgb(0x00, 0x00, 0x00);
@@ -43,89 +40,18 @@ static mut TEXT: [[u8; MAX_COLUMNS]; MAX_ROWS] = [[0; MAX_COLUMNS]; MAX_ROWS];
 
 /// Set up the console from the loader's framebuffer description and print the
 /// boot banner. Returns false when there is no usable framebuffer.
-pub fn initialize(info: &BootInfo, root_physical: u64, allocator: &mut PageAllocator) -> bool {
+pub fn initialize(info: &BootInfo, _root_physical: u64, _allocator: &mut PageAllocator) -> bool {
     // SAFETY: the loader maps the described framebuffer at
     // `framebuffer_virtual_base` and nothing else writes to it.
-    let Some(screen) = (unsafe { Screen::from_boot_info(info) }) else {
+    let Some(mut screen) = (unsafe { Screen::from_boot_info(info) }) else {
         return false;
     };
-    let Some(back_buffer_base) = info
-        .framebuffer_virtual_base
-        .checked_add(info.framebuffer_size)
-        .and_then(|end| end.checked_add(PAGE_SIZE as u64 - 1))
-        .map(|end| end & !(PAGE_SIZE as u64 - 1))
-        .and_then(|base| usize::try_from(base).ok())
-    else {
-        return false;
-    };
-    let buffer_pixels = screen.width.checked_mul(screen.height).unwrap_or(0);
-    let buffer_bytes = buffer_pixels
-        .checked_mul(core::mem::size_of::<u32>())
-        .unwrap_or(0);
-    let buffer_pages = buffer_bytes.div_ceil(PAGE_SIZE);
-    if buffer_pages == 0
-        || back_buffer_base
-            .checked_add(buffer_pages * PAGE_SIZE)
-            .is_none()
-    {
-        return false;
-    }
-    let Some(mut window) = Window::install(root_physical) else {
-        return false;
-    };
-    // Reserve the whole surface before installing any mappings. If RAM is
-    // short, release the partial reservation and keep the serial-only path.
-    let mut back_buffer_pages = [0u64; MAX_BACK_BUFFER_PAGES];
-    for index in 0..buffer_pages {
-        let Some(physical) = allocator.allocate_page(PHYSICAL_ADDRESS_LIMIT) else {
-            for page in &back_buffer_pages[..index] {
-                let _ = allocator.free_page(*page);
-            }
-            window.remove();
-            return false;
-        };
-        back_buffer_pages[index] = physical;
-    }
-    for index in 0..buffer_pages {
-        let physical = back_buffer_pages[index];
-        let Some(virtual_address) = back_buffer_base.checked_add(index * PAGE_SIZE) else {
-            rollback_back_buffer(
-                root_physical,
-                back_buffer_base,
-                index,
-                buffer_pages,
-                &back_buffer_pages,
-                allocator,
-                &mut window,
-            );
-            window.remove();
-            return false;
-        };
-        if paging::map_writable_page(
-            root_physical,
-            virtual_address,
-            physical,
-            allocator,
-            &mut window,
-        )
-        .is_err()
-        {
-            rollback_back_buffer(
-                root_physical,
-                back_buffer_base,
-                index,
-                buffer_pages,
-                &back_buffer_pages,
-                allocator,
-                &mut window,
-            );
-            window.remove();
-            return false;
-        }
-    }
-    window.remove();
-    let mut screen = screen;
-    screen.back_buffer = back_buffer_base as *mut u32;
+    let buffer_pixels = screen.width * screen.height;
+    let buffer_pages = (buffer_pixels * core::mem::size_of::<u32>()).div_ceil(PAGE_SIZE);
+    // The heap is initialized before graphics; the buffer lives for the
+    // whole run, so it is leaked deliberately.
+    let buffer: &'static mut [u32] = alloc::vec![0u32; buffer_pixels].leak();
+    screen.back_buffer = buffer.as_mut_ptr();
     let (width, height) = (screen.width, screen.height);
     screen.fill_rect(0, 0, width, height, BACKGROUND);
     screen.present();
@@ -161,24 +87,6 @@ pub fn initialize(info: &BootInfo, root_physical: u64, allocator: &mut PageAlloc
 pub fn back_buffer_bytes() -> u64 {
     // SAFETY: initialized once before the console is used.
     unsafe { core::ptr::addr_of!(BACK_BUFFER_BYTES).read_volatile() }
-}
-
-fn rollback_back_buffer(
-    root_physical: u64,
-    virtual_base: usize,
-    mapped_pages: usize,
-    total_pages: usize,
-    physical_pages: &[u64; MAX_BACK_BUFFER_PAGES],
-    allocator: &mut PageAllocator,
-    window: &mut Window,
-) {
-    for (index, &physical_page) in physical_pages.iter().enumerate().take(total_pages) {
-        if index >= mapped_pages
-            || paging::unmap_page(root_physical, virtual_base + index * PAGE_SIZE, window)
-        {
-            let _ = allocator.free_page(physical_page);
-        }
-    }
 }
 
 /// Check byte packing for all 24/32-bit RGB and BGR layouts supported by the
@@ -220,6 +128,9 @@ pub fn draw_graphics_fixture() -> bool {
 
 /// Write formatted text to the console. Does nothing before `initialize`.
 pub fn print(args: fmt::Arguments<'_>) {
+    if !console_visible() {
+        return;
+    }
     // SAFETY: only the foreground kernel context touches the console.
     if let Some(console) = unsafe { (*ptr::addr_of_mut!(CONSOLE)).as_mut() } {
         let _ = console.write_fmt(args);
@@ -228,6 +139,9 @@ pub fn print(args: fmt::Arguments<'_>) {
 
 /// Erase the character immediately before the console cursor.
 pub fn backspace() {
+    if !console_visible() {
+        return;
+    }
     // SAFETY: only the foreground kernel context touches the console.
     if let Some(console) = unsafe { (*ptr::addr_of_mut!(CONSOLE)).as_mut() } {
         console.backspace();
@@ -237,6 +151,72 @@ pub fn backspace() {
 /// Clear the framebuffer console and reset its text cursor.
 pub fn clear_console() {
     with_console(|console| console.clear());
+}
+
+/// The RAM back buffer, for the UI compositor (G6). Pixels are packed
+/// `0x00RRGGBB`, row-major, `stride` pixels per row. Draw into it, then call
+/// `flush` with the changed rectangle. Never read the framebuffer itself.
+pub struct BackBuffer {
+    pub pixels: &'static mut [u32],
+    pub width: usize,
+    pub height: usize,
+    pub stride: usize,
+}
+
+/// Borrow the back buffer. Only the foreground kernel context may draw, and
+/// callers should hide the console first (`set_console_visible(false)`), or
+/// console text and UI will overwrite each other.
+pub fn back_buffer() -> Option<BackBuffer> {
+    // SAFETY: foreground-only access, as for every console operation.
+    let console = unsafe { (*ptr::addr_of_mut!(CONSOLE)).as_mut() }?;
+    let screen = &mut console.screen;
+    // SAFETY: the buffer holds width*height pixels and lives forever.
+    let pixels = unsafe {
+        core::slice::from_raw_parts_mut(screen.back_buffer, screen.width * screen.height)
+    };
+    Some(BackBuffer {
+        pixels,
+        width: screen.width,
+        height: screen.height,
+        stride: screen.width,
+    })
+}
+
+/// Copy a rectangle of the back buffer to the screen (clipped).
+pub fn flush(x: usize, y: usize, width: usize, height: usize) {
+    with_console(|console| {
+        let screen = &mut console.screen;
+        let right = x.saturating_add(width).min(screen.width);
+        let bottom = y.saturating_add(height).min(screen.height);
+        if x < right && y < bottom {
+            screen.dirty = Some(match screen.dirty {
+                Some((l, t, r, b)) => (l.min(x), t.min(y), r.max(right), b.max(bottom)),
+                None => (x, y, right, bottom),
+            });
+            screen.present();
+        }
+    });
+}
+
+pub fn console_visible() -> bool {
+    // SAFETY: foreground-only flag.
+    unsafe { ptr::addr_of!(CONSOLE_VISIBLE).read() }
+}
+
+/// Show or hide the text console. Hiding stops console drawing (text printed
+/// while hidden is dropped); showing clears the screen for a fresh console.
+pub fn set_console_visible(visible: bool) {
+    // SAFETY: foreground-only flag.
+    unsafe { *ptr::addr_of_mut!(CONSOLE_VISIBLE) = visible };
+    if visible {
+        with_console(|console| console.clear());
+    }
+}
+
+/// Screen size in pixels, if a framebuffer is present.
+pub fn size() -> Option<(usize, usize)> {
+    // SAFETY: foreground-only access.
+    unsafe { (*ptr::addr_of!(CONSOLE)).as_ref() }.map(|c| (c.screen.width, c.screen.height))
 }
 
 /// RGB color used by the pixel, rectangle, and bitmap drawing operations.
@@ -444,6 +424,28 @@ impl Screen {
         let Some((left, top, right, bottom)) = self.dirty.take() else {
             return;
         };
+        if self.bytes_per_pixel == 4 {
+            // 32-bit fast path: one volatile store per pixel. BGRX is the
+            // packed 0x00RRGGBB layout itself; RGBX swaps red and blue.
+            for y in top..bottom {
+                // SAFETY: rows are inside the validated back buffer and
+                // framebuffer; the framebuffer is never read.
+                unsafe {
+                    let source = self.back_buffer.add(y * self.width);
+                    let target = self.base.add(y * self.pitch).cast::<u32>();
+                    for x in left..right {
+                        let packed = source.add(x).read();
+                        let value = if self.red_first {
+                            ((packed & 0xff) << 16) | (packed & 0xff00) | ((packed >> 16) & 0xff)
+                        } else {
+                            packed & 0x00ff_ffff
+                        };
+                        target.add(x).write_volatile(value);
+                    }
+                }
+            }
+            return;
+        }
         for y in top..bottom {
             for x in left..right {
                 // SAFETY: x/y are inside the clipped back-buffer surface.

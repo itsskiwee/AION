@@ -87,3 +87,75 @@ pub unsafe fn outw(port: u16, value: u16) {
         core::arch::asm!("out dx, ax", in("dx") port, in("ax") value, options(nomem, nostack, preserves_flags));
     }
 }
+
+/// # Safety
+/// The caller must be permitted to access the specified I/O port.
+pub unsafe fn inl(port: u16) -> u32 {
+    let value;
+    unsafe {
+        core::arch::asm!("in eax, dx", in("dx") port, out("eax") value, options(nomem, nostack, preserves_flags));
+    }
+    value
+}
+
+/// # Safety
+/// The caller must be permitted to access the specified I/O port.
+pub unsafe fn outl(port: u16, value: u32) {
+    unsafe {
+        core::arch::asm!("out dx, eax", in("dx") port, in("eax") value, options(nomem, nostack, preserves_flags));
+    }
+}
+
+// COM2 (0x2F8) is AION's MCP channel to the host: QEMU exposes it as a TCP
+// socket (`-chardev socket,...,port=7778 -device isa-serial`). It carries
+// newline-delimited JSON-RPC, never log output.
+const COM2: u16 = 0x2f8;
+static COM2_PRESENT: AtomicBool = AtomicBool::new(false);
+
+/// Initialize COM2 at 115200 8N1. Returns false when no UART answers.
+pub fn com2_init() -> bool {
+    // SAFETY: ring 0 owns COM2; the scratch register probe is side-effect free.
+    unsafe {
+        outb(COM2 + 7, 0x5a);
+        if inb(COM2 + 7) != 0x5a {
+            return false;
+        }
+        outb(COM2 + 1, 0);
+        outb(COM2 + 3, 0x80);
+        outb(COM2, 1);
+        outb(COM2 + 1, 0);
+        outb(COM2 + 3, 0x03);
+        outb(COM2 + 2, 0xc7);
+        outb(COM2 + 4, 0x0b);
+    }
+    COM2_PRESENT.store(true, Relaxed);
+    true
+}
+
+/// Non-blocking read of one received COM2 byte.
+pub fn com2_read_byte() -> Option<u8> {
+    if !COM2_PRESENT.load(Relaxed) {
+        return None;
+    }
+    // SAFETY: COM2 was initialized by `com2_init`.
+    unsafe { (inb(COM2 + 5) & 1 != 0).then(|| inb(COM2)) }
+}
+
+/// Write bytes to COM2, waiting (bounded) for the transmitter.
+pub fn com2_write(bytes: &[u8]) {
+    if !COM2_PRESENT.load(Relaxed) {
+        return;
+    }
+    for &byte in bytes {
+        for _ in 0..TX_WAIT_LIMIT * 10 {
+            // SAFETY: COM2 was initialized by `com2_init`.
+            unsafe {
+                if inb(COM2 + 5) & TX_EMPTY != 0 {
+                    outb(COM2, byte);
+                    break;
+                }
+            }
+            core::hint::spin_loop();
+        }
+    }
+}

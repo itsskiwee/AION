@@ -7,7 +7,7 @@ use aion_x86_io::outb;
 const PIT_CHANNEL0: u16 = 0x40;
 const PIT_COMMAND: u16 = 0x43;
 const PIT_INPUT_HZ: u32 = 1_193_182;
-pub const TICKS_PER_SECOND: u64 = 100;
+pub const TICKS_PER_SECOND: u64 = 1000;
 const PIT_DIVISOR: u16 = (PIT_INPUT_HZ / TICKS_PER_SECOND as u32) as u16;
 const PIT_CHANNEL0_RATE_GENERATOR: u8 = 0x36;
 
