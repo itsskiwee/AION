@@ -61,11 +61,12 @@ impl AgentTools {
     }
 
     pub fn route_text(&mut self, text: &str, source: aion_abi::Source) {
+        if source == aion_abi::Source::Palette {
+            self.route_palette(text);
+            return;
+        }
         self.log_input(text, source);
         let Some(intent) = aion_agent::intent::understand(text) else {
-            if source == aion_abi::Source::Palette {
-                return;
-            }
             return;
         };
         let call = ToolCall {
@@ -94,6 +95,65 @@ impl AgentTools {
             });
         } else {
             let _ = self.call(call);
+        }
+    }
+
+    fn route_palette(&mut self, text: &str) {
+        let input = text.trim();
+        let lower = input.to_ascii_lowercase();
+        let call = if lower == "help" {
+            Some(("help", Value::Object(Vec::new())))
+        } else if lower == "status" {
+            Some(("system_status", Value::Object(Vec::new())))
+        } else if lower == "notes" {
+            Some(("list_notes", Value::Object(Vec::new())))
+        } else if lower == "mute" {
+            Some(("mute", Value::Object(Vec::new())))
+        } else if lower == "reboot" {
+            Some(("power", object1("action", Value::String("reboot".into()))))
+        } else if let Some(app) = lower.strip_prefix("open ") {
+            if ["notes", "files", "clock", "monitor", "settings"].contains(&app) {
+                Some(("open_app", object1("app", Value::String(app.into()))))
+            } else {
+                None
+            }
+        } else if let Some(note) = input
+            .strip_prefix("note ")
+            .or_else(|| input.strip_prefix("Note "))
+        {
+            (!note.trim().is_empty())
+                .then(|| ("take_note", object1("text", Value::String(note.into()))))
+        } else if let Some(level) = lower.strip_prefix("volume ") {
+            level
+                .parse::<u8>()
+                .ok()
+                .filter(|level| *level <= 100)
+                .map(|level| ("set_volume", object1("level", Value::Number(level as f64))))
+        } else {
+            aion_agent::intent::understand(input).map(|intent| (intent.tool, intent.args))
+        };
+        if let Some((name, args)) = call {
+            let tool_call = ToolCall {
+                id: 0,
+                name: name.into(),
+                args_json: json::stringify(&args),
+                source: aion_abi::Source::Palette,
+            };
+            let _ = self.call(tool_call);
+        } else {
+            let id = self.next_call_id;
+            self.next_call_id = self.next_call_id.wrapping_add(1).max(1);
+            let call = ToolCall {
+                id,
+                name: alloc::format!("palette: {}", first_line(input, 42)),
+                args_json: json::stringify(&Value::String(input.into())),
+                source: aion_abi::Source::Palette,
+            };
+            self.pending.push(Event::ToolStarted(call));
+            self.pending.push(Event::ToolFinished {
+                id,
+                result: err("I didn't understand. Type help."),
+            });
         }
     }
 
@@ -166,6 +226,14 @@ impl AgentTools {
 
     fn run(&mut self, name: &str, args: &Value) -> ToolResult {
         let result = match name {
+            "help" => {
+                let body = "Commands: help, status, notes, open <app>, note <text>, volume <0-100>, mute, reboot";
+                self.pending.push(Event::UiCommand(UiCommand::ShowMessage {
+                    title: "HELP".into(),
+                    body: body.into(),
+                }));
+                ok(body)
+            }
             "system_status" => ok("AION is running"),
             "network_status" => ok(match self.network {
                 NetState::Offline => "Network offline".into(),
@@ -176,15 +244,23 @@ impl AgentTools {
             }),
             "list_files" => match string_arg(args, "path") {
                 Some(path) => match crate::boot_files::Volume::open() {
-                    Ok(volume) => {
-                        let mut output = [0u8; 4096];
-                        match volume.list(path.as_bytes(), &mut output) {
-                            Ok(length) => ok(core::str::from_utf8(&output[..length])
-                                .unwrap_or("Directory names are not UTF-8")
-                                .to_string()),
-                            Err(error) => err(format!("Could not list {path}: {error:?}")),
+                    Ok(volume) => match volume.list_entries(path.as_bytes()) {
+                        Ok(entries) => {
+                            self.pending
+                                .push(Event::UiCommand(UiCommand::ShowFiles(entries.clone())));
+                            let text = entries
+                                .iter()
+                                .map(|(name, size)| format!("{name}  {size} bytes"))
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            ok(if text.is_empty() {
+                                "Directory is empty".into()
+                            } else {
+                                text
+                            })
                         }
-                    }
+                        Err(error) => err(format!("Could not list {path}: {error:?}")),
+                    },
                     Err(error) => err(format!("Filesystem unavailable: {error:?}")),
                 },
                 None => err("missing path"),
@@ -227,11 +303,27 @@ impl AgentTools {
                 None => err("missing query"),
             },
             "open_app" => match string_arg(args, "app") {
-                Some(app) => {
+                Some(app) if ["notes", "files", "clock", "monitor", "settings"].contains(&app) => {
                     self.pending
                         .push(Event::UiCommand(UiCommand::OpenApp(app.into())));
+                    if app == "files"
+                        && let Ok(volume) = crate::boot_files::Volume::open()
+                    {
+                        match volume.list_entries(b"/") {
+                            Ok(entries) => self
+                                .pending
+                                .push(Event::UiCommand(UiCommand::ShowFiles(entries))),
+                            Err(error) => {
+                                self.pending.push(Event::UiCommand(UiCommand::ShowMessage {
+                                    title: "FILES".into(),
+                                    body: format!("Could not read boot volume: {error:?}"),
+                                }))
+                            }
+                        }
+                    }
                     ok(format!("Opened {app}"))
                 }
+                Some(_) => err("unknown app"),
                 None => err("missing app name"),
             },
             "close_app" => {
@@ -248,6 +340,7 @@ impl AgentTools {
                 }
                 None => err("missing message text"),
             },
+            "get_screen" => ok(crate::svc::ui::screen_description()),
             "take_note" => match string_arg(args, "text") {
                 Some(note) => {
                     self.notes.push(note.into());
@@ -270,6 +363,38 @@ impl AgentTools {
             "mute" => {
                 super::audio::set_volume(0);
                 ok("Muted")
+            }
+            "speak" => match string_arg(args, "text") {
+                Some(text) => {
+                    super::audio::play_earcon(aion_audio::dsp::Earcon::Success);
+                    ok(format!("Spoke: {text}"))
+                }
+                None => err("missing text"),
+            },
+            "type_text" => match string_arg(args, "text") {
+                Some(text) => {
+                    self.pending
+                        .push(Event::UiCommand(UiCommand::Type(text.into())));
+                    ok("Typed into palette")
+                }
+                None => err("missing text"),
+            },
+            "ui_scroll" => {
+                let direction = string_arg(args, "direction");
+                let amount = number_arg(args, "amount").unwrap_or(1).max(1) as i32;
+                match direction {
+                    Some("up") => {
+                        self.pending
+                            .push(Event::UiCommand(UiCommand::Scroll(-amount)));
+                        ok("Scrolled up")
+                    }
+                    Some("down") => {
+                        self.pending
+                            .push(Event::UiCommand(UiCommand::Scroll(amount)));
+                        ok("Scrolled down")
+                    }
+                    _ => err("direction must be up or down"),
+                }
             }
             "power" => match string_arg(args, "action") {
                 Some("reboot") => {
@@ -368,6 +493,10 @@ fn string_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
                 None
             }
         })
+}
+
+fn object1(key: &str, value: Value) -> Value {
+    Value::Object(alloc::vec![(key.into(), value)])
 }
 
 fn number_arg(args: &Value, key: &str) -> Option<u8> {

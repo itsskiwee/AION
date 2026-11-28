@@ -7,6 +7,7 @@
 #[cfg(target_arch = "x86_64")]
 use aion_boot_protocol::BootInfo;
 use aion_x86_io::{inb, inw, outb};
+use alloc::{string::String, vec::Vec};
 
 const SECTOR: usize = 512;
 const ATA_DATA: u16 = 0x1f0;
@@ -198,6 +199,23 @@ impl Volume {
             Ok(true)
         })?;
         Ok(used)
+    }
+
+    /// Return directory entries with sizes for the FILES app and tools.
+    pub fn list_entries(&self, path: &[u8]) -> Result<Vec<(String, usize)>, Error> {
+        let Node::Directory(directory) = self.resolve(path)? else {
+            return Err(Error::NotDirectory);
+        };
+        let mut entries = Vec::new();
+        self.scan_directory(directory, |entry| {
+            let mut name = String::from_utf8_lossy(&entry.name[..entry.name_len]).into_owned();
+            if entry.directory {
+                name.push('/');
+            }
+            entries.push((name, entry.size));
+            Ok(true)
+        })?;
+        Ok(entries)
     }
 
     pub fn is_directory(&self, path: &[u8]) -> Result<bool, Error> {

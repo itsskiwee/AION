@@ -135,6 +135,8 @@ pub enum UiCommand {
     CloseApp,
     ShowMessage { title: String, body: String },
     Scroll(i32),
+    Type(String),
+    ShowFiles(Vec<(String, usize)>),
 }
 
 pub trait EventBus {

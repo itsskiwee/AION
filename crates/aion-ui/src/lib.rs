@@ -264,6 +264,7 @@ pub struct Ui {
     pub nic: alloc::string::String,
     pub mac: alloc::string::String,
     pub voiceos: alloc::string::String,
+    pub mode: alloc::string::String,
     pub audio: alloc::string::String,
     pub last_tool: alloc::string::String,
     pub stt: alloc::string::String,
@@ -274,6 +275,8 @@ pub struct Ui {
     pub pointer: (i32, i32),
     palette: Option<alloc::string::String>,
     notes: alloc::string::String,
+    files: alloc::string::String,
+    scroll_rows: i32,
 }
 
 fn parse_metric(body: &str, prefix: &str) -> Option<u64> {
@@ -294,6 +297,7 @@ impl Default for Ui {
             nic: alloc::string::String::from("NIC --"),
             mac: alloc::string::String::from("MAC --"),
             voiceos: alloc::string::String::from("VoiceOS: waiting"),
+            mode: alloc::string::String::from("Offline"),
             audio: alloc::string::String::from("Audio: unavailable"),
             last_tool: alloc::string::String::from("No tool calls yet"),
             stt: alloc::string::String::from("STT: unavailable"),
@@ -304,6 +308,8 @@ impl Default for Ui {
             pointer: (20, 20),
             palette: None,
             notes: alloc::string::String::new(),
+            files: alloc::string::String::from("No directory loaded"),
+            scroll_rows: 0,
         }
     }
 }
@@ -317,10 +323,12 @@ impl Ui {
             "settings" => Some(App::Settings),
             _ => return false,
         };
+        self.scroll_rows = 0;
         true
     }
     pub fn close_app(&mut self) {
         self.app = None;
+        self.scroll_rows = 0;
     }
     pub fn current_app(&self) -> Option<App> {
         self.app
@@ -344,6 +352,20 @@ impl Ui {
             self.notes.push('\n');
         }
         self.notes.push_str(value);
+    }
+    pub fn set_files(&mut self, entries: &[(alloc::string::String, usize)]) {
+        self.files.clear();
+        if entries.is_empty() {
+            self.files.push_str("Directory is empty");
+            return;
+        }
+        for (name, size) in entries {
+            use core::fmt::Write;
+            let _ = writeln!(self.files, "{name:<16} {size:>8} bytes");
+        }
+    }
+    pub fn scroll(&mut self, rows: i32) {
+        self.scroll_rows = self.scroll_rows.saturating_add(rows).clamp(-100, 100);
     }
     pub fn confirm_answer_at(&self, x: i32, y: i32, width: i32, height: i32) -> Option<Event> {
         let card = self.cards.last()?;
@@ -404,15 +426,21 @@ impl Ui {
                 App::Clock => "Clock",
                 App::Settings => "Settings",
             };
-            return format!("{name} app open; voice state {mode}");
+            return format!(
+                "{name} app open; voice state {mode}; mode {}; VoiceOS {}; last tool {}",
+                self.mode, self.voiceos, self.last_tool
+            );
         }
         format!(
-            "AION home; voice state {mode}; network {}",
+            "AION home; voice state {mode}; network {}; mode {}; VoiceOS {}; last tool {}",
             if matches!(self.net, NetState::Online { .. }) {
                 "online"
             } else {
                 "offline"
-            }
+            },
+            self.mode,
+            self.voiceos,
+            self.last_tool
         )
     }
     pub fn on_event(&mut self, event: &Event, now_ns: u64) {
@@ -420,6 +448,12 @@ impl Ui {
             Event::Listening(s) => self.listen = *s,
             Event::MicLevel(level) => self.mic_level = (*level).min(100),
             Event::Net(state) => self.net = *state,
+            Event::Status { key, value } => match *key {
+                "voiceos" => self.voiceos = alloc::format!("VoiceOS: {value}"),
+                "mode" => self.mode = value.clone(),
+                "agent" => self.last_tool = value.clone(),
+                _ => {}
+            },
             Event::Transcript { text, is_final } => {
                 self.transcript = Some((text.clone(), *is_final, now_ns))
             }
@@ -539,7 +573,14 @@ impl Ui {
                         18,
                         0xff0d1320,
                     );
-                    c.text_wrapped(112, 246, &self.notes, w - 224, 20, 0xffdce4f5);
+                    c.text_wrapped(
+                        112,
+                        246 - self.scroll_rows * 24,
+                        &self.notes,
+                        w - 224,
+                        20,
+                        0xffdce4f5,
+                    );
                 }
                 App::Monitor => {
                     c.text_ellipsis(86, 235, &self.nic, w - 172, 20, 0xffdce4f5);
@@ -555,6 +596,8 @@ impl Ui {
                         _ => alloc::string::String::from("Network counters unavailable"),
                     };
                     c.text(86, 493, &counters, 20, 0xffa6b1c8);
+                    c.text_ellipsis(86, 536, &self.mode, w - 172, 20, 0xffa6b1c8);
+                    c.text_ellipsis(86, 579, &self.last_tool, w - 172, 20, 0xffdce4f5);
                 }
                 App::Settings => {
                     c.text(
@@ -601,13 +644,16 @@ impl Ui {
                         0xffdce4f5,
                     );
                 }
-                App::Files => c.text(
-                    86,
-                    235,
-                    "Files are available through VoiceOS tools",
-                    20,
-                    0xffdce4f5,
-                ),
+                App::Files => {
+                    c.text_wrapped(
+                        86,
+                        235 - self.scroll_rows * 24,
+                        &self.files,
+                        w - 172,
+                        20,
+                        0xffdce4f5,
+                    );
+                }
             }
             c.circle(w - 130, h - 130, 52, 0xff344a83);
             return vec![Rect { x: 0, y: 0, w, h }];
