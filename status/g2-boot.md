@@ -8,6 +8,7 @@ Merged to main:
 - `755354e` — Auto KVM selection mapped through Docker and boot verified.
 - `0319002` — `--timeout 0` retains the no-timeout behavior.
 - `8a080ec` — CI cross-build adds the Windows GNU target to the pinned Rust toolchain.
+- `4fb3645` — Timed Docker cleanup no longer writes container IDs to serial output.
 
 Done:
 - **BOOT-01:** Rust `cargo xtask build|run|test|check` is implemented; release builds and `cargo xtask check` pass.
