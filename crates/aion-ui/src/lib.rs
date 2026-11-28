@@ -42,7 +42,7 @@ impl Canvas {
             return;
         }
         let i = y as usize * self.stride + x as usize;
-        let a = ((color >> 24) as u32 * coverage as u32 + 127) / 255;
+        let a = ((color >> 24) * coverage as u32 + 127) / 255;
         if a == 255 {
             self.pixels[i] = color;
             return;
@@ -246,7 +246,7 @@ impl Ui {
         c.radial_glow(w / 2, h / 2, h / 2, 0x17275a, 45);
         let beat = ((now_ns / 1_000_000 / 900) % 1000) as i32;
         let pulse = if self.listen == ListenState::Idle {
-            beat.min(500).max(0) * 8 / 500
+            beat.clamp(0, 500) * 8 / 500
         } else {
             0
         };
@@ -361,6 +361,67 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{fs, path::PathBuf};
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for b in data {
+            crc ^= *b as u32;
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xedb88320 & (0u32.wrapping_sub(crc & 1)));
+            }
+        }
+        !crc
+    }
+    fn chunk(out: &mut Vec<u8>, name: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        out.extend_from_slice(name);
+        out.extend_from_slice(data);
+        let start = out.len() - data.len() - 4;
+        out.extend_from_slice(&crc32(&out[start..]).to_be_bytes());
+    }
+    fn png(c: &Canvas) -> Vec<u8> {
+        let mut raw = Vec::with_capacity((c.width * 4 + 1) * c.height);
+        for y in 0..c.height {
+            raw.push(0);
+            for x in 0..c.width {
+                raw.extend_from_slice(&c.pixels[y * c.stride + x].to_be_bytes());
+            }
+        }
+        let mut z = vec![0x78, 0x01];
+        let mut pos = 0;
+        while pos < raw.len() {
+            let n = (raw.len() - pos).min(65535);
+            z.push(if pos + n == raw.len() { 1 } else { 0 });
+            z.extend_from_slice(&(n as u16).to_le_bytes());
+            z.extend_from_slice(&(!(n as u16)).to_le_bytes());
+            z.extend_from_slice(&raw[pos..pos + n]);
+            pos += n;
+        }
+        let mut a = 1u32;
+        let mut b = 0u32;
+        for x in &raw {
+            a = (a + *x as u32) % 65521;
+            b = (b + a) % 65521;
+        }
+        z.extend_from_slice(&((b << 16) | a).to_be_bytes());
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut ihdr = Vec::new();
+        ihdr.extend_from_slice(&(c.width as u32).to_be_bytes());
+        ihdr.extend_from_slice(&(c.height as u32).to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+        chunk(&mut out, b"IHDR", &ihdr);
+        chunk(&mut out, b"IDAT", &z);
+        chunk(&mut out, b"IEND", &[]);
+        out
+    }
+    fn snapshot(name: &str, ui: &Ui, now: u64) {
+        let mut c = Canvas::new(960, 540);
+        ui.render(now, &mut c);
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../build/ui-snapshots");
+        fs::create_dir_all(&path).expect("snapshot directory");
+        fs::write(path.join(format!("{name}.png")), png(&c)).expect("write snapshot");
+    }
     #[test]
     fn clips_and_blends() {
         let mut c = Canvas::new(8, 8);
@@ -382,5 +443,29 @@ mod tests {
         Ui::default().render(0, &mut c);
         assert_eq!(c.pixels.len(), 640 * 360);
         assert!(c.pixels.iter().any(|p| *p != 0xff0b0e18));
+    }
+    #[test]
+    fn emits_png_snapshots_for_ui_states() {
+        snapshot("idle", &Ui::default(), 0);
+        let mut listening = Ui::default();
+        listening.listen = ListenState::Listening;
+        listening.mic_level = 63;
+        snapshot("listening", &listening, 1_000_000_000);
+        let mut thinking = Ui::default();
+        thinking.listen = ListenState::Thinking;
+        snapshot("thinking", &thinking, 2_000_000_000);
+        let mut card = Ui::default();
+        card.cards.push(UiCard {
+            card: Card::Confirm {
+                title: "Confirm".into(),
+                body: "Continue?".into(),
+                call_id: 1,
+            },
+            born_ns: 0,
+        });
+        snapshot("confirm", &card, 1_000_000_000);
+        let mut offline = Ui::default();
+        offline.net = NetState::Offline;
+        snapshot("offline", &offline, 0);
     }
 }
