@@ -30,24 +30,27 @@ if startup fails, use `--accel tcg`. QEMU is found on PATH or in `C:\Program Fil
 For microphone capture, open **Settings → Privacy & security → Microphone** and enable **Let desktop apps access your
 microphone**. Windows may also ask for microphone access the first time QEMU starts.
 
+## VoiceOS bridge
+See [integrations/voiceos/README.md](../integrations/voiceos/README.md): build `aion-voiceos-bridge.exe`, start AION, run
+`aion-voiceos-bridge.exe --check 127.0.0.1:7778`, then add `aion-voiceos-bridge.exe --serial 127.0.0.1:7778` to VoiceOS as a
+custom integration (launch command).
+
 ## Test checklist (report anything that differs as a GitHub issue)
-Expected today (base kernel, before the agents' work lands):
+Expected on `main` (validated on Linux/KVM at 13:40; Windows still to confirm):
 
 | # | Check | Expected |
 |---|---|---|
 | 1 | Build | `cargo xtask build` finishes with no errors |
-| 2 | Boot log | `AION: LOADER_START` … `KERNEL_ENTRY` … `PAGE_ALLOCATOR_READY` … `FRAMEBUFFER_READY` |
-| 3 | User program | `AION: USER_OUTPUT AION: USER_HELLO`, then `USER_PROCESS_RETURNED`, `USER_MEMORY_RECLAIMED` |
-| 4 | Interrupts | `INTERRUPT_CONTROLLER=APIC`, `KEYBOARD_READY`, `MOUSE_READY`, then repeating `TIMER_TICK`/`TIMER_ALIVE` |
-| 5 | Screen | The framebuffer console shows boot text and the shell prompt |
-| 6 | Keyboard | Typing in the QEMU window echoes; `help`, `ls`, `cat`, `run` work in the shell |
-| 7 | Mouse | Moving inside the window logs `AION: POINTER dx=.. dy=..` |
-| 8 | Accel | Note whether WHPX worked or you needed `-Accel tcg` |
-
-| 9 | Network | `AION: NIC_READY` and `AION: NET_DHCP_LEASE` appear; run `curl.exe localhost:7777` |
-| 10 | Audio | `AION: AUDIO_READY` appears and the boot chime is audible |
-| 11 | Microphone | Speak near the microphone and confirm the input level changes |
-| 12 | VoiceOS | Start `aion-voiceos-bridge.exe` and confirm VoiceOS connects over COM2 |
+| 2 | Boot log | `LOADER_START`, `GOP_READY 1920x1080`, `KERNEL_ENTRY`, `SIMD ... selftest=ok`, `HEAP_READY ... selftest=ok` |
+| 3 | Hardware | `PCI ...` lines, `PCI_READY`, `HAL_SELFTEST dma=ok ... random=ok`, `COM2 present=1`, `INTERRUPT_CONTROLLER=APIC` |
+| 4 | Services | six `SVC_READY`, `UI_READY cols=120 rows=33 scale=2`, repeating `TIMER_ALIVE`, no `PANIC` |
+| 5 | Screen | Text-mode UI: blue status bar (clock, NET, MIC, VOICEOS, VOL), the AION block logo, the activity log on the right, the command line at the bottom |
+| 6 | Keyboard | Typing opens the command line; `help`, `status`, `open notes`, `note buy milk`, `volume 40` work; F2 cycles apps; F12 toggles the old console |
+| 7 | Audio | `HDA codec=...` and `AUDIO_READY` appear. **Known issue:** the boot chime is currently silent (G4) |
+| 8 | Network | **Known gap:** no NIC driver yet, so the status bar shows `NET: OFFLINE` (G3) |
+| 9 | VoiceOS link | `host\target\release\aion-voiceos-bridge.exe --check 127.0.0.1:7778` prints three `OK:` lines |
+| 10 | VoiceOS | "Ask AION for its status" / "Take a note on AION: buy milk" / "Open notes on AION" in VoiceOS appear in AION's activity log, and the Notes app shows the note |
+| 11 | Accel | Note whether WHPX worked or you needed `--accel tcg` |
 
 ## Reporting an issue
 Open https://github.com/itsskiwee/AION/issues/new?template=test-report.md and include: the check number, what you saw,
