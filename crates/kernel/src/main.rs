@@ -356,14 +356,8 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
                     busy = true;
                     match event {
                         input::Event::Key(key) => {
-                            // F12 toggles the developer text console.
-                            if key.pressed && !key.extended && key.scan_code == 0x58 {
-                                let visible = !graphics::console_visible();
-                                graphics::set_console_visible(visible);
-                                if visible {
-                                    shell.start();
-                                }
-                            } else if graphics::console_visible() {
+                            // F12 (console toggle) is owned by the UI service.
+                            if graphics::console_visible() && key.scan_code != 0x58 {
                                 shell.handle(event, root_physical);
                             }
                             services.publish(aion_abi::Event::Key {

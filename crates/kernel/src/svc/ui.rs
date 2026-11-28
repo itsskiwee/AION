@@ -33,6 +33,11 @@ struct UiService {
 impl UiService {
     fn new() -> Self {
         crate::graphics::set_console_visible(false);
+        // Wipe boot console text, including the border outside the grid.
+        if let Some(bb) = crate::graphics::back_buffer() {
+            bb.pixels.fill(0);
+            crate::graphics::flush(0, 0, bb.width, bb.height);
+        }
         let (w, h) = crate::graphics::size().unwrap_or((1024, 768));
         let scale = if w >= 1600 { 2 } else { 1 };
         let cols = w / (8 * scale);
@@ -59,6 +64,12 @@ impl UiService {
         }
     }
     fn force_redraw(&mut self) {
+        // Clear the whole surface once, including the border outside the
+        // centred cell grid (boot console text would otherwise remain).
+        if let Some(bb) = crate::graphics::back_buffer() {
+            bb.pixels.fill(0);
+            crate::graphics::flush(0, 0, bb.width, bb.height);
+        }
         if let Some(p) = self.previous.as_mut() {
             p.fill(0xff, 0xff, 0xff)
         }
@@ -92,7 +103,13 @@ impl UiService {
             self.pointer.0.saturating_sub(self.origin.0) / (8 * scale),
             self.pointer.1.saturating_sub(self.origin.1) / (16 * scale),
         );
-        self.ui.uptime = now / 1_000_000_000;
+        // Status-bar clock: RTC wall time when available, else uptime.
+        let (hh, mm, ss) = crate::platform::wall_clock();
+        self.ui.uptime = if (hh, mm, ss) != (0, 0, 0) {
+            u64::from(hh) * 3600 + u64::from(mm) * 60 + u64::from(ss)
+        } else {
+            now / 1_000_000_000
+        };
         let grid = self.grid.as_mut().unwrap();
         self.ui.draw(grid, now);
         let prev = self.previous.as_mut().unwrap();

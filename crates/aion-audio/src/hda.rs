@@ -21,6 +21,7 @@ const RIRBUBASE: usize = 0x54;
 const RIRBWP: usize = 0x58;
 const RINTCNT: usize = 0x5a;
 const RIRBCTL: usize = 0x5c;
+const RIRBSTS: usize = 0x5d;
 const RIRBSIZE: usize = 0x5e;
 const ICOI: usize = 0x60;
 const ICII: usize = 0x64;
@@ -46,7 +47,11 @@ const RIRB_RESPONSE: u32 = 1;
 const ICIS_BUSY: u32 = 1;
 const ICIS_VALID: u32 = 2;
 const RING_BYTES: usize = 256 * 4;
+/// Converter/stream format: 48 kHz, 16 bits, 2 channels.
+const FORMAT_48K_16_STEREO: u16 = 0x0011;
 const POLL_LIMIT: usize = 200_000;
+/// Codec verbs answer within microseconds; 20 ms (2000 x 10 us) is generous.
+const VERB_POLL_LIMIT: usize = 2_000;
 
 /// MMIO register interface used by the controller; mocks may emulate codec
 /// responses and ring position changes without real hardware.
@@ -200,11 +205,16 @@ impl HdaController {
     }
 
     fn reset(&mut self) -> bool {
+        // Clear stale codec wake bits *before* the reset: QEMU's intel-hda
+        // latches them when CRST drops, real controllers after it rises.
+        // Clearing between the two edges loses QEMU's codecs.
+        self.io.write16(STATESTS, 0x7fff);
         self.io.write32(GCTL, self.io.read32(GCTL) & !GCTL_CRST);
         if !self.wait_bits(GCTL, GCTL_CRST, false) {
             return false;
         }
-        self.io.write16(STATESTS, 0x7fff);
+        // HDA spec 5.5.1.2: hold reset at least 100 us.
+        self.io.delay_us(100);
         self.io.write32(GCTL, self.io.read32(GCTL) | GCTL_CRST);
         self.wait_bits(GCTL, GCTL_CRST, true) && self.wait_state()
     }
@@ -234,14 +244,14 @@ impl HdaController {
         }
         self.zero_dma(self.corb);
         self.zero_dma(self.rirb);
-        // Select 256-entry ring size (size bits 6:4 = 2).
-        if self.io.read8(CORBSIZE) & 0x70 < 0x20 || self.io.read8(RIRBSIZE) & 0x70 < 0x20 {
+        // 256 entries: capability bit 6 (SZCAP), select with size bits 1:0 = 0b10.
+        if self.io.read8(CORBSIZE) & 0x40 == 0 || self.io.read8(RIRBSIZE) & 0x40 == 0 {
             return false;
         }
         self.io
-            .write8(CORBSIZE, (self.io.read8(CORBSIZE) & 0x8f) | 0x20);
+            .write8(CORBSIZE, (self.io.read8(CORBSIZE) & !0x03) | 0x02);
         self.io
-            .write8(RIRBSIZE, (self.io.read8(RIRBSIZE) & 0x8f) | 0x20);
+            .write8(RIRBSIZE, (self.io.read8(RIRBSIZE) & !0x03) | 0x02);
         self.io.write32(CORBLBASE, self.corb.phys as u32);
         self.io.write32(CORBUBASE, (self.corb.phys >> 32) as u32);
         self.io.write32(RIRBLBASE, self.rirb.phys as u32);
@@ -348,18 +358,29 @@ impl HdaController {
             route.output_pin = Some(*pin);
             route.output_dac = Some(*dac);
         }
+        // Input: prefer mic (0xA), then line-in (0x8), then any input pin.
+        // Paths run ADC -> [selector/mixer] -> pin through the ADC's
+        // connection lists, so search from each ADC.
+        let mut input_pins = Vec::new();
         for w in widgets
             .iter()
             .filter(|w| w.kind == 4 && w.pin_caps & (1 << 5) != 0)
         {
             let dev = (self.verb(codec, w.nid, 0xf1c, 0).unwrap_or(0) >> 20) & 0xf;
-            if dev != 8 && dev != 10 {
-                continue;
-            } // mic or line-in
-            if let Some(adc) = walk_to_type(&widgets, w.nid, 1) {
-                if route.input_pin.is_none() {
-                    route.input_pin = Some(w.nid);
-                    route.input_adc = Some(adc);
+            let rank = match dev {
+                10 => 3,
+                8 => 2,
+                _ => 1,
+            };
+            input_pins.push((rank, w.nid));
+        }
+        input_pins.sort_by_key(|p| core::cmp::Reverse(p.0));
+        'pins: for (_, pin) in input_pins {
+            for adc in widgets.iter().filter(|w| w.kind == 1) {
+                if reaches(&widgets, adc.nid, pin) {
+                    route.input_pin = Some(pin);
+                    route.input_adc = Some(adc.nid);
+                    break 'pins;
                 }
             }
         }
@@ -406,20 +427,24 @@ impl HdaController {
             }
             let _ = self.verb(codec, pin, 0x707, 0x40); // output enable
             let _ = self.verb(codec, pin, 0x70c, 0x02); // EAPD enable
-            let _ = self.verb(codec, pin, 0x3, 0x006f); // output amp, both channels
+            self.unmute(codec, pin, true);
         }
         if let Some(nid) = r.output_dac {
-            let _ = self.verb(codec, nid, 0x3, 0x006f);
+            self.unmute(codec, nid, true);
+            let _ = self.verb(codec, nid, 0x2, FORMAT_48K_16_STEREO);
         }
         if let Some(pin) = r.input_pin {
+            // The ADC's connection list names its sources (the pin), not
+            // the other way around.
             if let Some(adc) = r.input_adc {
-                self.select_connection(codec, pin, adc);
+                self.select_connection(codec, adc, pin);
             }
             let _ = self.verb(codec, pin, 0x707, 0x20); // input enable
-            let _ = self.verb(codec, pin, 0x3, 0x806f); // input amp, both channels
+            self.unmute(codec, pin, false);
         }
         if let Some(nid) = r.input_adc {
-            let _ = self.verb(codec, nid, 0x3, 0x006f);
+            self.unmute(codec, nid, false);
+            let _ = self.verb(codec, nid, 0x2, FORMAT_48K_16_STEREO);
         }
     }
 
@@ -439,14 +464,20 @@ impl HdaController {
                 let _ = self.verb(codec.address, adc, 0x706, 0x20);
             }
         }
-        let outputs = (self.gcap & 0xf) as usize;
+        // GCAP: ISS in bits 11:8, OSS in bits 15:12. Stream descriptors are
+        // laid out inputs first, then outputs (HDA spec 3.3.2).
         let inputs = ((self.gcap >> 8) & 0xf) as usize;
-        if outputs == 0 || inputs == 0 {
+        let outputs = ((self.gcap >> 12) & 0xf) as usize;
+        if outputs == 0 {
             return false;
         }
-        let out = self.start_stream(0, false, 1);
-        let input_index = outputs;
-        let input = self.start_stream(input_index, true, 2);
+        let out = self.start_stream(inputs, false, 1);
+        let has_input = route.is_some_and(|c| c.route.input_adc.is_some());
+        let input = if inputs > 0 && has_input {
+            self.start_stream(0, true, 2)
+        } else {
+            true
+        };
         out && input
     }
 
@@ -557,6 +588,17 @@ impl HdaController {
         stream.last_position = ((old + count) % (PERIOD_BYTES * PERIODS)) as u32;
         count
     }
+    /// Unmute both channels of a widget's output (or input) amplifier at its
+    /// 0 dB step, read from the amp capabilities (HDA spec 7.3.4.10).
+    fn unmute(&mut self, codec: u8, nid: u8, output: bool) {
+        let caps_param = if output { 0x12 } else { 0x0d };
+        let caps = self.verb(codec, nid, 0xf00, caps_param).unwrap_or(0);
+        let gain = (caps & 0x7f) as u16; // offset = 0 dB step
+        // bit15 output / bit14 input, bit13 left, bit12 right, bit7 mute=0.
+        let payload = if output { 0xb000 } else { 0x7000 } | gain;
+        let _ = self.verb(codec, nid, 0x3, payload);
+    }
+
     fn select_connection(&mut self, codec: u8, node: u8, source: u8) {
         if let Some(index) = self
             .connections(codec, node)
@@ -583,11 +625,15 @@ impl HdaController {
         }
         self.corb_wp = next;
         self.io.write16(CORBWP, next);
-        for _ in 0..POLL_LIMIT {
+        for _ in 0..VERB_POLL_LIMIT {
             let wp = self.io.read16(RIRBWP) & 0xff;
             if wp != self.last_rirb_wp {
                 self.last_rirb_wp = wp;
                 let entry = unsafe { read_volatile(self.rirb.virt.cast::<u64>().add(wp as usize)) };
+                // Acknowledge the response interrupt (RINTFL) and overrun
+                // (RIRBOIS): controllers stop fetching CORB entries once
+                // RINTCNT responses are pending unacknowledged.
+                self.io.write8(RIRBSTS, 0x05);
                 return Some(entry as u32);
             }
             self.io.delay_us(10);
@@ -596,7 +642,7 @@ impl HdaController {
     }
     fn immediate_verb(&mut self, cmd: u32) -> Option<u32> {
         self.io.write32(ICIS, ICIS_VALID);
-        for _ in 0..POLL_LIMIT {
+        for _ in 0..VERB_POLL_LIMIT {
             if self.io.read32(ICIS) & ICIS_BUSY == 0 {
                 break;
             }
@@ -607,7 +653,7 @@ impl HdaController {
         }
         self.io.write32(ICOI, cmd);
         self.io.write32(ICIS, ICIS_BUSY);
-        for _ in 0..POLL_LIMIT {
+        for _ in 0..VERB_POLL_LIMIT {
             let status = self.io.read32(ICIS);
             if status & ICIS_BUSY == 0 && status & ICIS_VALID != 0 {
                 return Some(self.io.read32(ICII));
@@ -640,6 +686,26 @@ struct Widget {
     pin_caps: u32,
     conn: Vec<u8>,
 }
+/// Whether `target` is reachable from `from` through connection lists.
+fn reaches(widgets: &[Widget], from: u8, target: u8) -> bool {
+    let mut frontier = Vec::new();
+    frontier.push(from);
+    let mut seen = [false; 256];
+    while let Some(nid) = frontier.pop() {
+        if nid == target {
+            return true;
+        }
+        if seen[nid as usize] {
+            continue;
+        }
+        seen[nid as usize] = true;
+        if let Some(w) = widgets.iter().find(|w| w.nid == nid) {
+            frontier.extend(w.conn.iter().copied());
+        }
+    }
+    false
+}
+
 fn walk_to_type(widgets: &[Widget], from: u8, wanted: u8) -> Option<u8> {
     let mut frontier = Vec::new();
     frontier.push(from);

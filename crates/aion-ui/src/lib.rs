@@ -390,6 +390,17 @@ impl Ui {
             Event::PaletteText(s) => self.log("Palette".into(), s.clone()),
             Event::ToolStarted(c) => {
                 self.log(format!("{:?} {}", c.source, c.name), c.args_json.clone());
+                if c.name == "set_volume" {
+                    if let Ok(aion_abi::json::Value::Object(f)) =
+                        aion_abi::json::parse(&c.args_json)
+                    {
+                        if let Some((_, aion_abi::json::Value::Number(n))) =
+                            f.iter().find(|(k, _)| k == "level")
+                        {
+                            self.volume = (*n as i64).clamp(0, 100) as u8;
+                        }
+                    }
+                }
                 if c.name == "take_note" {
                     if let Ok(aion_abi::json::Value::Object(f)) =
                         aion_abi::json::parse(&c.args_json)
@@ -453,7 +464,6 @@ impl Ui {
                 "audio" => self.audio = value.clone(),
                 "stt" => self.stt = value.clone(),
                 "net" | "nic" => self.nic = value.clone(),
-                "agent" => self.log("Agent".into(), value.clone()),
                 _ => {}
             },
             _ => {}
@@ -585,11 +595,11 @@ impl Ui {
         match self.app {
             App::Home => {
                 let art = [
-                    " XX   XX  XXXX  XXXX  XXXX ",
-                    "X  X X  X X  X X  X X  X ",
-                    "XXXX X  X XXXX XXXX X  X ",
-                    "X  X X  X X    X  X X  X ",
-                    "X  X X  X X    X  X XXXX ",
+                    " XXX   XXXXX   XXX   X   X",
+                    "X   X    X    X   X  XX  X",
+                    "XXXXX    X    X   X  X X X",
+                    "X   X    X    X   X  X  XX",
+                    "X   X  XXXXX   XXX   X   X",
                 ];
                 let ox = x + w.saturating_sub(art[0].len()) / 2;
                 for (i, line) in art.iter().enumerate() {

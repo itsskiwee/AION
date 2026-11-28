@@ -32,10 +32,17 @@ pub fn create() -> Option<Box<dyn Service>> {
     let hal: &'static dyn Hal = crate::hal::get();
     let pci: &'static dyn Pci = crate::pci::get();
     let mut controller = HdaController::probe(pci, hal);
-    if let Some(ctl) = controller.as_mut() {
-        if ctl.codecs.is_empty() || !ctl.start_duplex() {
-            controller = None;
-        }
+    let reason = match controller.as_mut() {
+        None => Some("no_hda_controller"),
+        Some(ctl) if ctl.codecs.is_empty() => Some("no_codec"),
+        Some(ctl) => (!ctl.start_duplex()).then_some("stream_start_failed"),
+    };
+    if let Some(reason) = reason {
+        let _ = writeln!(
+            crate::SerialWriter,
+            "AION: AUDIO_UNAVAILABLE reason={reason}"
+        );
+        controller = None;
     }
     let audio_status = if controller.is_some() {
         pci.devices()
