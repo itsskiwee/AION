@@ -275,6 +275,12 @@ impl Ui {
         );
         let online = matches!(self.net, NetState::Online { .. });
         c.circle(56, 52, 6, if online { 0xff55ddb0 } else { 0xffffb86b });
+        let net_label = match self.net {
+            NetState::Offline => "OFFLINE",
+            NetState::Connecting => "CONNECTING",
+            NetState::Online { .. } => "ONLINE",
+        };
+        c.text(74, 57, net_label, 15, 0xffdce4f5);
         c.fill_rect(
             Rect {
                 x: 78,
@@ -304,8 +310,20 @@ impl Ui {
             5,
             0xff69d8ff,
         );
-        // transcript and card surfaces are intentionally type-ready; glyph atlas hooks follow.
-        if self.transcript.is_some() {
+        let state_label = match self.listen {
+            ListenState::Idle => "READY",
+            ListenState::Listening => "LISTENING",
+            ListenState::Thinking => "THINKING",
+            ListenState::Speaking => "SPEAKING",
+        };
+        c.text(
+            w / 2 - 36,
+            h * 42 / 100 + orb + 34,
+            state_label,
+            20,
+            0xffdce4f5,
+        );
+        if let Some((text, is_final, _)) = &self.transcript {
             c.rounded_rect(
                 Rect {
                     x: w / 2 - 300,
@@ -315,6 +333,18 @@ impl Ui {
                 },
                 18,
                 0xc91b2234,
+            );
+            let shown = if text.len() > 58 {
+                &text[..58]
+            } else {
+                text.as_str()
+            };
+            c.text(
+                w / 2 - 270,
+                h * 68 / 100 + 43,
+                shown,
+                20,
+                if *is_final { 0xfff4f6fc } else { 0xffa6afc2 },
             );
         }
         if !self.cards.is_empty() {
@@ -331,7 +361,18 @@ impl Ui {
                 24,
                 0xf01b2232,
             );
-            if let Card::Confirm { .. } = card.card {
+            let (title, body) = match &card.card {
+                Card::Text { title, body } | Card::Confirm { title, body, .. } => {
+                    (title.as_str(), body.as_str())
+                }
+                Card::List { title, items } => (
+                    title.as_str(),
+                    items.first().map(|s| s.as_str()).unwrap_or(""),
+                ),
+            };
+            c.text(x + 24, h / 2 - 45, title, 20, 0xfff4f6fc);
+            c.text(x + 24, h / 2 - 10, body, 15, 0xffc3cadd);
+            if let Card::Confirm { .. } = &card.card {
                 c.rounded_rect(
                     Rect {
                         x: x + 24,
@@ -352,6 +393,8 @@ impl Ui {
                     14,
                     0xff56344c,
                 );
+                c.text(x + 74, h / 2 + 62, "YES", 15, 0xfff4f6fc);
+                c.text(x + 241, h / 2 + 62, "NO", 15, 0xfff4f6fc);
             }
         }
         vec![Rect { x: 0, y: 0, w, h }]

@@ -3,4 +3,4 @@ Done: UI-01 merged (`9e9cb1d`). UI-02 font raster build pipeline and Canvas glyp
 Doing: UI-02 text layout and style weights; UI-04 complete widgets.
 Next: Add wrap/ellipsis/alignment; finish visible labels, transcript/card content and widget details.
 Blocked/Needs: UI-05 needs G1 `graphics::back_buffer() -> (&mut [u32], w, h, stride)` and UI service stub; as specified by TASKS.md G5 should publish `Event::UiCommand(..)` for UI-07. I will handle that event when available.
-Merged to main: UI-01 `9e9cb1d`; current atlas/snapshot work awaiting merge.
+Merged to main: UI-01 `9e9cb1d`; UI-02 atlas + UI-03 snapshot work `ee26408`.
