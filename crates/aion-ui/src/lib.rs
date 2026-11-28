@@ -183,6 +183,59 @@ impl Canvas {
             }
         }
     }
+    /// Draw a line clipped to `max_width`, replacing its tail with an ellipsis.
+    pub fn text_ellipsis(
+        &mut self,
+        x: i32,
+        baseline: i32,
+        text: &str,
+        max_width: i32,
+        size: u8,
+        color: u32,
+    ) {
+        let limit = (max_width.max(0) as usize) / (size.max(1) as usize * 3 / 5).max(1);
+        if text.len() <= limit {
+            self.text(x, baseline, text, size, color);
+            return;
+        }
+        let keep = limit.saturating_sub(1).min(text.len());
+        let mut end = keep;
+        while !text.is_char_boundary(end) {
+            end = end.saturating_sub(1);
+        }
+        let mut label = alloc::string::String::from(&text[..end]);
+        label.push('…');
+        self.text(x, baseline, &label, size, color);
+    }
+    /// Word-wraps text into the supplied pixel width and returns the next baseline.
+    pub fn text_wrapped(
+        &mut self,
+        x: i32,
+        baseline: i32,
+        text: &str,
+        max_width: i32,
+        size: u8,
+        color: u32,
+    ) -> i32 {
+        let capacity = (max_width.max(1) as usize) / (size.max(1) as usize * 3 / 5).max(1);
+        let mut y = baseline;
+        let mut line = alloc::string::String::new();
+        for word in text.split_whitespace() {
+            if !line.is_empty() && line.len() + 1 + word.len() > capacity {
+                self.text(x, y, &line, size, color);
+                line.clear();
+                y += size as i32 + 6;
+            }
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(word);
+        }
+        if !line.is_empty() {
+            self.text(x, y, &line, size, color);
+        }
+        y + size as i32 + 6
+    }
 }
 
 #[derive(Clone)]
@@ -418,15 +471,11 @@ impl Ui {
                 18,
                 0xc91b2234,
             );
-            let shown = if text.len() > 58 {
-                &text[..58]
-            } else {
-                text.as_str()
-            };
-            c.text(
+            c.text_ellipsis(
                 w / 2 - 270,
                 h * 68 / 100 + 43,
-                shown,
+                text,
+                540,
                 20,
                 if *is_final { 0xfff4f6fc } else { 0xffa6afc2 },
             );
