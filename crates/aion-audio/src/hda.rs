@@ -405,7 +405,7 @@ impl HdaController {
                 self.select_connection(codec, pin, dac);
             }
             let _ = self.verb(codec, pin, 0x707, 0x40); // output enable
-            let _ = self.verb(codec, pin, 0x70d, 0x02); // EAPD enable
+            let _ = self.verb(codec, pin, 0x70c, 0x02); // EAPD enable
             let _ = self.verb(codec, pin, 0x3, 0x006f); // output amp, both channels
         }
         if let Some(nid) = r.output_dac {
