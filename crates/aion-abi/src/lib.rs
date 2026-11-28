@@ -153,7 +153,11 @@ pub enum Event {
         buttons: u8,
     },
     /// Absolute screen coordinates from devices such as virtio-tablet.
-    PointerAbs { x: u32, y: u32, buttons: u8 },
+    PointerAbs {
+        x: u32,
+        y: u32,
+        buttons: u8,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
