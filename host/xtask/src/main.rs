@@ -492,10 +492,22 @@ fn audio_backend(root: &Path, qemu: &str, docker: bool) -> &'static str {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    ["pipewire", "pa", "wav"]
-        .into_iter()
-        .find(|name| text.contains(name))
-        .unwrap_or("wav")
+    if text.contains("pipewire")
+        && env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .is_some_and(|dir| dir.join("pipewire-0").exists())
+    {
+        return "pipewire";
+    }
+    if text.contains("pa")
+        && (env::var_os("PULSE_SERVER").is_some()
+            || env::var_os("XDG_RUNTIME_DIR")
+                .map(PathBuf::from)
+                .is_some_and(|dir| dir.join("pulse/native").exists()))
+    {
+        return "pa";
+    }
+    "wav"
 }
 
 fn find_qemu(root: &Path) -> Result<(String, String, bool), String> {
