@@ -2,7 +2,7 @@
 #![cfg_attr(not(test), no_std)]
 
 extern crate alloc;
-use aion_gui::{App, AppEvent, AppInfo, Host, LEFT, RIGHT, Rect, Surface, color};
+use aion_gui::{App, AppEvent, AppInfo, Host, LEFT, Painter, RIGHT, Rect, Surface, color};
 use alloc::{boxed::Box, vec, vec::Vec};
 
 const BAR: i32 = 28;
@@ -60,7 +60,7 @@ impl Desktop {
         Self {
             width: w.max(1),
             height: h.max(1),
-            background: color::DESKTOP,
+            background: 0x071a45,
             status_text: alloc::string::String::from("NET offline  12:00"),
             apps,
             windows: Vec::new(),
@@ -140,7 +140,7 @@ impl Desktop {
         if self.status_text != text {
             self.status_text = text.into();
             self.damage
-                .push(Rect::new(self.width - 200, self.height - BAR, 200, BAR));
+                .push(Rect::new(0, self.height - BAR, self.width, BAR));
         }
     }
     pub fn invalidate_all(&mut self) {
@@ -232,9 +232,9 @@ impl Desktop {
         }
         if old_pointer != self.pointer {
             self.damage
-                .push(Rect::new(old_pointer.0, old_pointer.1, 14, 20));
+                .push(Rect::new(old_pointer.0, old_pointer.1, 26, 36));
             self.damage
-                .push(Rect::new(self.pointer.0, self.pointer.1, 14, 20));
+                .push(Rect::new(self.pointer.0, self.pointer.1, 26, 36));
         }
         if let Some((code, ch, pressed, extended)) = key {
             match code {
@@ -492,19 +492,14 @@ impl Desktop {
         }
         let damage = core::mem::take(&mut self.damage);
         let mut p = screen.painter();
-        p.fill(
-            Rect::new(0, 0, self.width, self.height - BAR),
-            self.background,
-        );
+        draw_wallpaper(&mut p, self.width, self.height - BAR, self.background);
         // Desktop icons in the standard left column.
         for (i, a) in self.apps.iter().enumerate() {
             let x = 14;
             let y = 14 + i as i32 * 72;
-            p.fill(Rect::new(x + 8, y, 30, 28), color::FACE);
-            p.bevel(Rect::new(x + 8, y, 30, 28), true);
-            p.text(x + 13, y + 6, "▣", color::TITLE);
+            draw_app_icon(&mut p, a.id, x + 11, y, 24);
             let label = a.name;
-            p.text(x, y + 34, label, color::WHITE);
+            p.text(x, y + 32, label, color::WHITE);
         }
         let mut order: Vec<usize> = (0..self.windows.len()).collect();
         order.sort_by_key(|&i| self.windows[i].z);
@@ -525,7 +520,8 @@ impl Desktop {
                 Rect::new(r.x + BORDER, r.y + BORDER, r.w - 2 * BORDER, TITLE),
                 title,
             );
-            p.text(r.x + 7, r.y + 5, &w.app.title(), color::TITLE_TEXT);
+            draw_app_icon(&mut p, w.app.id(), r.x + 6, r.y + 5, 14);
+            p.text(r.x + 25, r.y + 5, &w.app.title(), color::TITLE_TEXT);
             for (x, s) in [
                 (r.x + r.w - 72, "_"),
                 (r.x + r.w - 48, "□"),
@@ -554,21 +550,20 @@ impl Desktop {
         for w in &self.windows {
             p.fill(Rect::new(bx, by + 4, 132, 20), color::FACE);
             p.bevel(Rect::new(bx, by + 4, 132, 20), Some(w.id) == self.focused);
-            p.text(bx + 5, by + 6, &w.app.title(), color::BLACK);
+            draw_app_icon(&mut p, w.app.id(), bx + 5, by + 5, 18);
+            p.text(bx + 27, by + 6, &w.app.title(), color::BLACK);
             bx += 136;
         }
-        p.text(
-            (self.width - 176).max(bx + 4),
-            by + 6,
-            &self.status_text,
-            color::BLACK,
-        );
+        let status_x = (self.width - self.status_text.len() as i32 * 8 - 10).max(bx + 4);
+        p.text(status_x, by + 6, &self.status_text, color::BLACK);
         if self.start_open {
             let r = self.menu_rect();
             p.fill(r, color::FACE);
             p.bevel(r, true);
             for (i, a) in self.apps.iter().enumerate() {
-                p.text(r.x + 10, r.y + 8 + i as i32 * 24, a.name, color::BLACK);
+                let iy = r.y + 4 + i as i32 * 24;
+                draw_app_icon(&mut p, a.id, r.x + 8, iy, 18);
+                p.text(r.x + 34, r.y + 8 + i as i32 * 24, a.name, color::BLACK);
             }
             p.text(
                 r.x + 10,
@@ -590,18 +585,274 @@ impl Desktop {
             p.text(r.x + 10, r.y + 7, "Settings", color::BLACK);
             p.text(r.x + 10, r.y + 31, "About", color::BLACK);
         }
-        // 1-bit arrow cursor, drawn last.
+        // High-contrast 2x arrow cursor, drawn last for visibility at 1080p.
         let (cx, cy) = self.pointer;
-        for n in 0..12 {
-            p.vline(cx + n / 2, cy + n, 1, color::BLACK);
-        }
-        p.line(cx, cy, cx + 5, cy + 16, color::BLACK);
-        p.line(cx + 5, cy + 16, cx + 8, cy + 12, color::BLACK);
-        p.line(cx + 8, cy + 12, cx + 11, cy + 19, color::BLACK);
-        p.line(cx + 1, cy + 2, cx + 4, cy + 12, color::WHITE);
-        p.line(cx + 5, cy + 15, cx + 7, cy + 12, color::WHITE);
-        p.line(cx + 7, cy + 13, cx + 10, cy + 19, color::WHITE);
+        p.line(cx, cy, cx, cy + 28, color::BLACK);
+        p.line(cx, cy + 28, cx + 8, cy + 21, color::BLACK);
+        p.line(cx + 8, cy + 21, cx + 15, cy + 34, color::BLACK);
+        p.line(cx + 15, cy + 34, cx + 21, cy + 31, color::BLACK);
+        p.line(cx + 21, cy + 31, cx + 14, cy + 18, color::BLACK);
+        p.line(cx + 14, cy + 18, cx + 24, cy + 17, color::BLACK);
+        p.line(cx + 24, cy + 17, cx, cy, color::BLACK);
+        p.line(cx + 3, cy + 6, cx + 18, cy + 16, color::WHITE);
+        p.line(cx + 3, cy + 10, cx + 3, cy + 22, color::WHITE);
+        p.line(cx + 4, cy + 24, cx + 9, cy + 19, color::WHITE);
+        p.line(cx + 10, cy + 22, cx + 15, cy + 30, color::WHITE);
         damage
+    }
+}
+
+/// A low-resolution tribute to the blue Windows 10 light-beam wallpaper.
+/// Everything is drawn in coarse square pixels so it fits AION's pixel-art UI.
+fn draw_wallpaper(p: &mut Painter, width: i32, height: i32, base: u32) {
+    p.fill(Rect::new(0, 0, width, height), base);
+    // Broad stepped rays converge behind the four-pane mark.
+    let grid = 16;
+    let cx = (width * 3 / 4 / grid * grid).max(grid);
+    let cy = height / 2;
+    for row in -9..=9 {
+        let y = cy + row * grid;
+        let distance = row.abs();
+        let band = match distance {
+            0..=2 => 0x1769d2,
+            3..=5 => 0x104fa8,
+            6..=9 => 0x0b3477,
+            _ => continue,
+        };
+        let start = (cx - width / 2 + distance * grid).max(0);
+        let end = (cx + width / 3 - distance * grid / 2).min(width);
+        if end > start {
+            p.fill(
+                Rect::new(start / grid * grid, y / grid * grid, end - start, grid),
+                band,
+            );
+        }
+    }
+    // Four crisp panes with a slight perspective lean, built from 16 px steps.
+    let logo_w = (width / 5 / grid).clamp(7, 16) * grid;
+    let logo_h = (height * 2 / 5 / grid).clamp(7, 18) * grid;
+    let gap = grid;
+    let left = (cx - logo_w - gap / 2).clamp(grid, (width - 2 * logo_w - gap - grid).max(grid));
+    let top = ((cy - logo_h - gap / 2) / grid * grid).max(grid);
+    for (pane_x, pane_y, pane_w, pane_h, shade) in [
+        (left, top, logo_w, logo_h, 0x8ad7ff),
+        (
+            left + logo_w + gap,
+            top - grid / 2,
+            logo_w,
+            logo_h,
+            0x5cbaff,
+        ),
+        (left, top + logo_h + gap, logo_w, logo_h, 0x63baff),
+        (
+            left + logo_w + gap,
+            top + logo_h + gap - grid / 2,
+            logo_w,
+            logo_h,
+            0x3296f0,
+        ),
+    ] {
+        for y in (pane_y..pane_y + pane_h).step_by(grid as usize) {
+            let progress = (y - pane_y) / grid;
+            let inset = progress * grid / 12;
+            p.fill(
+                Rect::new(pane_x + inset, y, pane_w - inset, grid - 2),
+                shade,
+            );
+            p.fill(
+                Rect::new(pane_x + inset, y + grid - 2, pane_w - inset, 2),
+                0xd4f1ff,
+            );
+        }
+    }
+}
+
+fn draw_app_icon(p: &mut Painter, id: &str, x: i32, y: i32, size: i32) {
+    let s = size.max(16);
+    let q = s / 4;
+    let mid = s / 2;
+    let pad = (s / 6).max(2);
+    let thick = (s / 10).max(1);
+    let (tile, accent) = match id {
+        "browser" => (0x1769aa, 0xb8efff),
+        "calculator" => (0x39485a, 0x76d4a5),
+        "terminal" => (0x17251f, 0x7cf29a),
+        "files" => (0x2676be, 0xffd34e),
+        "editor" => (0xeef4ff, 0x3374d4),
+        "settings" => (0x596579, 0xd6e1ef),
+        "taskmgr" => (0x263247, 0x62d49b),
+        "clock" => (0xf6f8fb, 0x3574cf),
+        "about" => (0x234b9b, 0xffffff),
+        _ => (0x5b6472, 0xffffff),
+    };
+    p.fill(Rect::new(x, y, s, s), tile);
+    p.rect(Rect::new(x, y, s, s), color::BLACK);
+
+    match id {
+        "browser" => {
+            // Globe with meridians and latitude lines.
+            p.rect(
+                Rect::new(x + pad, y + pad, s - 2 * pad, s - 2 * pad),
+                accent,
+            );
+            p.vline(x + mid, y + pad, s - 2 * pad, tile);
+            p.hline(x + pad, y + mid, s - 2 * pad, tile);
+            p.line(x + pad + 1, y + q + 1, x + s - pad - 1, y + q + 1, tile);
+            p.line(
+                x + pad + 1,
+                y + s - q - 1,
+                x + s - pad - 1,
+                y + s - q - 1,
+                tile,
+            );
+        }
+        "calculator" => {
+            p.fill(Rect::new(x + pad, y + pad, s - 2 * pad, q), 0x101820);
+            let cell = (s - 2 * pad - 2) / 3;
+            for row in 0..3 {
+                for col in 0..3 {
+                    let bx = x + pad + col * (cell + 1);
+                    let by = y + pad + q + 2 + row * (cell + 1);
+                    if by + cell < y + s - 1 {
+                        p.fill(
+                            Rect::new(bx, by, cell, cell),
+                            if row == 2 && col == 2 {
+                                accent
+                            } else {
+                                0xb7c2ce
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        "terminal" => {
+            p.line(x + pad, y + pad, x + mid, y + mid, accent);
+            p.line(x + mid, y + mid, x + pad, y + s - pad, accent);
+            p.fill(
+                Rect::new(x + mid, y + s - pad - thick, s - mid - pad, thick),
+                accent,
+            );
+        }
+        "files" => {
+            let folder_top = y + q;
+            p.fill(Rect::new(x + pad, folder_top, mid - pad / 2, q), 0xffc83d);
+            p.fill(
+                Rect::new(x + pad, folder_top + thick, s - 2 * pad, s / 2),
+                accent,
+            );
+            p.fill(Rect::new(x + pad + 2, folder_top + thick + 2, s - 2 * pad - 4, thick), 0xffe27b);
+            p.fill(Rect::new(x + pad + 2, folder_top + thick * 2 + 3, s / 3, thick), 0xffefad);
+            p.line(x + pad, folder_top, x + mid, folder_top, 0xfff0a0);
+            p.line(x + pad, folder_top + thick, x + s - pad, folder_top + thick, 0xffffbb);
+        }
+        "editor" => {
+            p.fill(Rect::new(x + q, y + pad, s - 2 * q, s - 2 * pad), 0xffffff);
+            p.rect(Rect::new(x + q, y + pad, s - 2 * q, s - 2 * pad), accent);
+            for row in 0..3 {
+                p.hline(x + q + 2, y + q + row * thick * 3, s - 2 * q - 4, 0x8bb8ef);
+            }
+            p.line(x + s - q, y + mid, x + s - pad, y + s - pad, 0xe65b57);
+            p.line(
+                x + s - pad,
+                y + s - pad,
+                x + s - q + thick,
+                y + s - pad - thick,
+                0xe65b57,
+            );
+        }
+        "settings" => {
+            p.fill(
+                Rect::new(x + mid - thick, y + pad, thick * 2, s - 2 * pad),
+                accent,
+            );
+            p.fill(
+                Rect::new(x + pad, y + mid - thick, s - 2 * pad, thick * 2),
+                accent,
+            );
+            p.fill(
+                Rect::new(x + pad + 1, y + pad + 1, thick * 2, thick * 2),
+                accent,
+            );
+            p.fill(
+                Rect::new(
+                    x + s - pad - thick * 2 - 1,
+                    y + pad + 1,
+                    thick * 2,
+                    thick * 2,
+                ),
+                accent,
+            );
+            p.fill(
+                Rect::new(
+                    x + pad + 1,
+                    y + s - pad - thick * 2 - 1,
+                    thick * 2,
+                    thick * 2,
+                ),
+                accent,
+            );
+            p.fill(
+                Rect::new(
+                    x + s - pad - thick * 2 - 1,
+                    y + s - pad - thick * 2 - 1,
+                    thick * 2,
+                    thick * 2,
+                ),
+                accent,
+            );
+            p.fill(Rect::new(x + mid - q / 2, y + mid - q / 2, q, q), tile);
+            p.rect(
+                Rect::new(x + mid - q / 2, y + mid - q / 2, q, q),
+                color::WHITE,
+            );
+        }
+        "taskmgr" => {
+            p.fill(
+                Rect::new(x + pad, y + pad, s - 2 * pad, s - 2 * pad),
+                0xf2f5f8,
+            );
+            p.rect(
+                Rect::new(x + pad, y + pad, s - 2 * pad, s - 2 * pad),
+                0x101820,
+            );
+            let base = y + s - pad - 2;
+            for (i, height, shade) in [
+                (0, q, 0x39a96b),
+                (1, mid, 0xe8b84a),
+                (2, q + thick, 0xe36a5c),
+            ] {
+                p.fill(
+                    Rect::new(x + pad + 2 + i * (q - 1), base - height, thick + 1, height),
+                    shade,
+                );
+            }
+        }
+        "clock" => {
+            p.fill(
+                Rect::new(x + pad, y + pad, s - 2 * pad, s - 2 * pad),
+                0xffffff,
+            );
+            p.rect(
+                Rect::new(x + pad, y + pad, s - 2 * pad, s - 2 * pad),
+                accent,
+            );
+            p.vline(x + mid, y + pad + 2, s - 2 * pad - 4, 0x8aa7c9);
+            p.hline(x + pad + 2, y + mid, s - 2 * pad - 4, 0x8aa7c9);
+            p.line(x + mid, y + mid, x + mid, y + q, 0x17365f);
+            p.line(x + mid, y + mid, x + s - q, y + mid, 0x17365f);
+            p.fill(Rect::new(x + mid - 1, y + mid - 1, 3, 3), 0xd65252);
+        }
+        "about" => {
+            p.line(x + pad, y + s - pad, x + mid, y + pad, accent);
+            p.line(x + mid, y + pad, x + s - pad, y + s - pad, accent);
+            p.hline(x + q, y + mid + thick, s - 2 * q, accent);
+            p.hline(x + q, y + s - pad, s - 2 * q, accent);
+        }
+        _ => {
+            p.line(x + pad, y + pad, x + s - pad, y + s - pad, accent);
+            p.line(x + s - pad, y + pad, x + pad, y + s - pad, accent);
+        }
     }
 }
 

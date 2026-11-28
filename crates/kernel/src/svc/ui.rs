@@ -274,9 +274,10 @@ impl Service for UiService {
             }
             Event::PointerAbs { x, y, buttons } => {
                 if let Some((w, h)) = crate::graphics::size() {
+                    // virtio-tablet reports 0..=32767 on both axes.
                     self.pointer = (
-                        (*x as usize).min(w.saturating_sub(1)),
-                        (*y as usize).min(h.saturating_sub(1)),
+                        (*x as usize * w / 32767).min(w.saturating_sub(1)),
+                        (*y as usize * h / 32767).min(h.saturating_sub(1)),
                     );
                     if buttons & 1 != 0 && self.buttons & 1 == 0 {
                         let cx = (self.pointer.0.saturating_sub(self.origin.0) / (8 * self.scale))

@@ -370,14 +370,12 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
                             });
                         }
                         input::Event::Pointer(pointer) => {
-                            let _ = writeln!(
-                                SerialWriter,
-                                "AION: POINTER dx={} dy={} buttons={}",
-                                pointer.dx, pointer.dy, pointer.buttons
-                            );
+                            // No per-packet serial log: polled UART writes stall the
+                            // loop long enough to overflow the input FIFO.
+                            // PS/2 Y is positive-up; screen Y is positive-down.
                             services.publish(aion_abi::Event::Pointer {
                                 dx: i32::from(pointer.dx),
-                                dy: i32::from(pointer.dy),
+                                dy: -i32::from(pointer.dy),
                                 buttons: pointer.buttons,
                             });
                         }

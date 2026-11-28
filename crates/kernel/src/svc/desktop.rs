@@ -81,9 +81,13 @@ impl DesktopService {
             }
         }
         let info = host.system_info();
+        let voiceos = host
+            .setting("voiceos.status")
+            .unwrap_or_else(|| "NO LINK".into());
         self.desktop.set_status_text(&alloc::format!(
-            "NET {}  {:02}:{:02}",
+            "NET {}  VOICEOS {}  {:02}:{:02}",
             info.network,
+            voiceos,
             info.clock.0,
             info.clock.1
         ));
@@ -154,6 +158,13 @@ impl Service for DesktopService {
     fn on_event(&mut self, event: &Event, _bus: &mut dyn EventBus) {
         let now = crate::hal::now_ns();
         match event {
+            Event::Status {
+                key: "voiceos",
+                value,
+            } => {
+                crate::desktop::set_voiceos_status(value);
+                self.dirty = true;
+            }
             Event::Key {
                 code,
                 pressed,

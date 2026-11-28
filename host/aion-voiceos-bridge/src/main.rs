@@ -5,8 +5,11 @@ use aion_abi::{
 use std::{
     env,
     io::{self, BufRead, Read, Write},
-    net::TcpStream,
-    process, thread,
+    net::{TcpStream, ToSocketAddrs},
+    process,
+    sync::{Arc, Mutex},
+    thread,
+    time::{Duration, Instant},
 };
 
 struct MockHost;
@@ -121,20 +124,14 @@ fn main() {
 
 /// One-shot COM2 link check: initialize, enumerate tools, and call system_status.
 fn run_check(target: &str) -> i32 {
-    use std::{io::BufRead, time::Duration};
-    let mut stream = match TcpStream::connect(target) {
-        Ok(stream) => stream,
+    let mut link = match Link::connect(target) {
+        Ok(link) => link,
         Err(err) => {
             println!("FAIL: cannot connect to AION at {target}: {err}");
-            println!("Is AION running with COM2 forwarded to port 7778?");
+            println!("Is AION running (cargo xtask run) with COM2 forwarded to port 7778?");
             return 1;
         }
     };
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let Ok(clone) = stream.try_clone() else {
-        return 1;
-    };
-    let mut reader = io::BufReader::new(clone);
     let requests = [
         r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"aion-bridge-check","version":"1"}}}"#,
         r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
@@ -142,28 +139,14 @@ fn run_check(target: &str) -> i32 {
         r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"system_status","arguments":{}}}"#,
     ];
     for request in requests {
-        if writeln!(stream, "{request}")
-            .and_then(|_| stream.flush())
-            .is_err()
-        {
-            println!("FAIL: AION closed the connection");
-            return 1;
-        }
-        if request.contains("notifications/") {
-            continue;
-        }
-        let mut line = String::new();
-        loop {
-            line.clear();
-            match reader.read_line(&mut line) {
-                Ok(0) | Err(_) => {
-                    println!("FAIL: no reply from AION (timeout)");
-                    return 1;
-                }
-                Ok(_) if line.trim_start().starts_with('{') => break,
-                Ok(_) => continue,
+        let line = match link.request(request, Duration::from_secs(10)) {
+            Ok(Some(line)) => line,
+            Ok(None) => continue,
+            Err(err) => {
+                println!("FAIL: no reply from AION: {err}");
+                return 1;
             }
-        }
+        };
         match json::parse(line.trim()) {
             Ok(Value::Object(fields)) => {
                 if let Some((_, Value::Object(result))) =
@@ -217,6 +200,7 @@ fn run_mock() {
                 process::exit(1);
             }
         };
+        let line = line.trim_start_matches('\u{feff}');
         if line.trim().is_empty() {
             continue;
         }
@@ -233,36 +217,263 @@ fn run_mock() {
     }
 }
 
-fn run_serial(address: &str) -> io::Result<()> {
-    let stream = TcpStream::connect(address)?;
-    let mut writer = stream.try_clone()?;
-    thread::spawn(move || -> io::Result<()> {
-        let stdin = io::stdin();
-        let mut reader = io::BufReader::new(stdin.lock());
-        let mut line = Vec::new();
-        loop {
-            line.clear();
-            if reader.read_until(b'\n', &mut line)? == 0 {
-                break;
-            }
-            writer.write_all(&line)?;
-            if line.last() != Some(&b'\n') {
-                writer.write_all(b"\n")?;
-            }
-            writer.flush()?;
-        }
-        Ok(())
-    });
+/// Host side of the COM2 link. QEMU's Windows socket chardev only refills the
+/// guest UART (14-byte FIFO trigger) when new data reaches the socket, so a
+/// request written in one burst trickles in at about 14 bytes per second.
+/// Writing FIFO-sized chunks, and nudging with empty lines (ignored by the
+/// guest) while waiting, keeps a round trip near 0.1 s.
+struct Link {
+    stream: TcpStream,
+    pending: Vec<u8>,
+}
 
-    let mut reader = io::BufReader::new(stream);
-    let mut stdout = io::BufWriter::new(io::stdout().lock());
-    let mut buffer = [0; 4096];
-    loop {
-        let count = reader.read(&mut buffer)?;
-        if count == 0 {
-            return Ok(());
-        }
-        stdout.write_all(&buffer[..count])?;
-        stdout.flush()?;
+const CHUNK: usize = 14;
+const CHUNK_GAP: Duration = Duration::from_millis(8);
+const POLL: Duration = Duration::from_millis(150);
+
+impl Link {
+    fn connect(address: &str) -> io::Result<Link> {
+        let addr = address
+            .to_socket_addrs()?
+            .next()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "bad address"))?;
+        let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
+        stream.set_nodelay(true)?;
+        stream.set_read_timeout(Some(POLL))?;
+        Ok(Link {
+            stream,
+            pending: Vec::new(),
+        })
     }
+
+    fn send(&mut self, line: &str) -> io::Result<()> {
+        let mut bytes = line.trim_end().as_bytes().to_vec();
+        bytes.push(b'\n');
+        for (i, chunk) in bytes.chunks(CHUNK).enumerate() {
+            if i > 0 {
+                thread::sleep(CHUNK_GAP);
+            }
+            self.stream.write_all(chunk)?;
+        }
+        self.stream.flush()
+    }
+
+    /// Send one JSON-RPC message. For a request, wait for the reply with the
+    /// same id; stale replies from earlier timed-out requests are discarded.
+    fn request(&mut self, line: &str, timeout: Duration) -> io::Result<Option<String>> {
+        let id = message_id(line);
+        self.send(line)?;
+        let Some(id) = id else {
+            return Ok(None);
+        };
+        let deadline = Instant::now() + timeout;
+        let mut buffer = [0u8; 4096];
+        loop {
+            while let Some(end) = self.pending.iter().position(|&b| b == b'\n') {
+                let raw: Vec<u8> = self.pending.drain(..=end).collect();
+                let text = String::from_utf8_lossy(&raw).trim().to_owned();
+                if message_id(&text).as_deref() == Some(id.as_str()) {
+                    return Ok(Some(text));
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "AION did not answer in time",
+                ));
+            }
+            match self.stream.read(&mut buffer) {
+                Ok(0) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::ConnectionAborted,
+                        "AION closed the link",
+                    ));
+                }
+                Ok(n) => self.pending.extend_from_slice(&buffer[..n]),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    // Nudge QEMU to move any bytes still queued in the socket.
+                    self.stream.write_all(b"\n")?;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// Detect a dead socket (e.g. the VM restarted) before sending a request.
+    fn probe(&mut self) -> io::Result<()> {
+        self.stream.write_all(b"\n")?;
+        self.stream.set_nonblocking(true)?;
+        let mut buffer = [0u8; 1024];
+        let result = self.stream.read(&mut buffer);
+        self.stream.set_nonblocking(false)?;
+        match result {
+            Ok(0) => Err(io::Error::new(io::ErrorKind::ConnectionAborted, "closed")),
+            Ok(n) => {
+                self.pending.extend_from_slice(&buffer[..n]);
+                Ok(())
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// The JSON-RPC id of a request or response (first element of a batch).
+fn message_id(line: &str) -> Option<String> {
+    let value = json::parse(line.trim()).ok()?;
+    let fields = match value {
+        Value::Object(fields) => fields,
+        Value::Array(mut items) if !items.is_empty() => match items.swap_remove(0) {
+            Value::Object(fields) => fields,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    fields
+        .iter()
+        .find(|(k, _)| k == "id")
+        .map(|(_, v)| json::stringify(v))
+}
+
+fn method_of(line: &str) -> Option<String> {
+    match json::parse(line.trim()) {
+        Ok(Value::Object(fields)) => fields.into_iter().find_map(|(k, v)| match (k.as_str(), v) {
+            ("method", Value::String(m)) => Some(m),
+            _ => None,
+        }),
+        _ => None,
+    }
+}
+
+/// The guest serves the same tool table and MCP handler, so the handshake is
+/// answered locally: VoiceOS connects instantly even before AION has booted.
+struct LocalHost;
+
+impl ToolHost for LocalHost {
+    fn specs(&self) -> Vec<ToolSpec> {
+        aion_abi::tools::TOOL_SPECS.to_vec()
+    }
+    fn call(&mut self, _call: ToolCall) -> ToolResult {
+        ToolResult {
+            ok: false,
+            text: "AION is not connected".to_owned(),
+            card: None,
+        }
+    }
+}
+
+fn tool_error(id: &str, message: &str) -> String {
+    format!(
+        r#"{{"jsonrpc":"2.0","id":{id},"result":{{"content":[{{"type":"text","text":{}}}],"isError":true}}}}"#,
+        json::stringify(&Value::String(message.to_owned()))
+    )
+}
+
+fn run_serial(address: &str) -> io::Result<()> {
+    let link: Arc<Mutex<Option<Link>>> = Arc::new(Mutex::new(None));
+    let target = address.to_owned();
+
+    // Heartbeat: connect when AION starts, notice when it stops, and keep the
+    // guest's VOICEOS status indicator lit (it expires after 60 s of silence).
+    {
+        let link = Arc::clone(&link);
+        let target = target.clone();
+        thread::spawn(move || {
+            let mut beat = 0u64;
+            loop {
+                {
+                    let mut guard = link.lock().unwrap_or_else(|e| e.into_inner());
+                    if guard.is_none()
+                        && let Ok(fresh) = Link::connect(&target)
+                    {
+                        eprintln!("aion-bridge: connected to AION at {target}");
+                        *guard = Some(fresh);
+                    }
+                    if let Some(active) = guard.as_mut() {
+                        beat += 1;
+                        let ping =
+                            format!(r#"{{"jsonrpc":"2.0","id":"hb-{beat}","method":"ping"}}"#);
+                        if let Err(err) = active.request(&ping, Duration::from_secs(5)) {
+                            eprintln!("aion-bridge: link lost ({err}); will retry");
+                            *guard = None;
+                        }
+                    }
+                }
+                thread::sleep(Duration::from_secs(15));
+            }
+        });
+    }
+
+    let stdin = io::stdin();
+    let mut stdout = io::BufWriter::new(io::stdout().lock());
+    let mut local = LocalHost;
+    for line in stdin.lock().lines() {
+        let line = line?;
+        // PowerShell 5 prefixes piped text with a UTF-8 BOM.
+        let line = line.trim_start_matches('\u{feff}');
+        if line.trim().is_empty() {
+            continue;
+        }
+        let method = method_of(&line);
+        let handled_here = method.as_deref().is_some_and(|m| {
+            matches!(m, "initialize" | "ping" | "tools/list") || m.starts_with("notifications/")
+        });
+        let response = if handled_here {
+            let response = aion_mcp::rpc::handle(&mut local, &line);
+            (response != "null").then_some(response)
+        } else {
+            forward(&link, &target, &line)
+        };
+        if let Some(response) = response {
+            writeln!(stdout, "{response}")?;
+            stdout.flush()?;
+        }
+    }
+    Ok(())
+}
+
+fn forward(link: &Mutex<Option<Link>>, target: &str, line: &str) -> Option<String> {
+    let id = message_id(line);
+    let mut guard = link.lock().unwrap_or_else(|e| e.into_inner());
+    // One retry covers a stale socket from a restarted VM: a failed connect or
+    // probe means the request never reached the guest, so resending is safe.
+    for _ in 0..2 {
+        if guard.is_none() {
+            match Link::connect(target) {
+                Ok(fresh) => *guard = Some(fresh),
+                Err(err) => {
+                    eprintln!("aion-bridge: cannot reach AION at {target}: {err}");
+                    return id.map(|id| {
+                        tool_error(
+                            &id,
+                            "AION is not running. Start it with `cargo xtask run`, then try again.",
+                        )
+                    });
+                }
+            }
+        }
+        let active = guard.as_mut()?;
+        if let Err(err) = active.probe() {
+            eprintln!("aion-bridge: stale link ({err}); reconnecting");
+            *guard = None;
+            continue;
+        }
+        // Long timeout: some tools wait for an on-screen confirmation.
+        return match active.request(line, Duration::from_secs(120)) {
+            Ok(reply) => reply,
+            Err(err) => {
+                eprintln!("aion-bridge: {err}");
+                if err.kind() != io::ErrorKind::TimedOut {
+                    *guard = None;
+                }
+                id.map(|id| tool_error(&id, &format!("AION link error: {err}")))
+            }
+        };
+    }
+    id.map(|id| tool_error(&id, "Lost the connection to AION."))
 }

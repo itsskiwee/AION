@@ -6,7 +6,9 @@ use core::sync::atomic::{Ordering, fence};
 
 const VENDOR: u16 = 0x1af4;
 const DEVICE_INPUT: u16 = 0x1052;
-const QUEUE: u16 = 8;
+// QEMU drops a whole report (including button edges) when it cannot find
+// enough free buffers, so keep plenty posted while a frame is rendering.
+const QUEUE: u16 = 64;
 const EVENT_BYTES: usize = 8;
 
 pub fn create() -> Option<Box<dyn Service>> {
@@ -70,19 +72,20 @@ pub fn create() -> Option<Box<dyn Service>> {
         common.add(0x16).cast::<u16>().write_volatile(0); // eventq
         let offered = common.add(0x18).cast::<u16>().read_volatile();
         let qsize = offered.min(QUEUE);
-        if qsize < QUEUE {
+        if qsize < 8 || !qsize.is_power_of_two() {
             return None;
         }
         common.add(0x18).cast::<u16>().write_volatile(qsize);
         let notify_off = common.add(0x1e).cast::<u16>().read_volatile();
         let desc_cap = crate::mm::alloc_contiguous(4096, 4096, u64::MAX)?;
         let (phys, ring) = desc_cap;
-        let avail_phys = phys + 128;
-        let used_phys = phys + 256;
-        let event_phys = phys + 512;
+        // One page: descriptors (16*64), avail (6+2*64), used (6+8*64), events (8*64).
+        let avail_phys = phys + 1024;
+        let used_phys = phys + 2048;
+        let event_phys = phys + 3072;
         let desc = ring.cast::<u8>();
-        let avail = ring.add(128);
-        let used = ring.add(256);
+        let avail = ring.add(1024);
+        let used = ring.add(2048);
         for i in 0..qsize as usize {
             let d = desc.add(i * 16);
             d.cast::<u64>()
@@ -109,7 +112,7 @@ pub fn create() -> Option<Box<dyn Service>> {
             common,
             avail,
             used,
-            events: ring.add(512),
+            events: ring.add(3072),
             notify: notify_base.add(notify_off),
             qsize,
             last_used: 0,
@@ -225,13 +228,17 @@ impl Service for VirtioInput {
                         .cast::<u16>()
                         .write_volatile(id as u16);
                     self.avail_idx = self.avail_idx.wrapping_add(1);
-                    self.avail
-                        .add(2)
-                        .cast::<u16>()
-                        .write_volatile(self.avail_idx);
-                    self.notify.cast::<u16>().write_volatile(0);
                 }
                 self.last_used = self.last_used.wrapping_add(1);
+            }
+            if self.avail.add(2).cast::<u16>().read_volatile() != self.avail_idx {
+                fence(Ordering::Release);
+                self.avail
+                    .add(2)
+                    .cast::<u16>()
+                    .write_volatile(self.avail_idx);
+                fence(Ordering::SeqCst);
+                self.notify.cast::<u16>().write_volatile(0);
             }
             let _ = self.common;
         }

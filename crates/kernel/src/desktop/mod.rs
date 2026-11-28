@@ -23,6 +23,12 @@ pub mod tools;
 /// Settings persisted for the session (G2 may persist them to disk).
 static mut SETTINGS: Vec<(String, String)> = Vec::new();
 static mut CLIPBOARD: String = String::new();
+static mut VOICEOS_STATUS: String = String::new();
+
+pub fn set_voiceos_status(status: &str) {
+    // SAFETY: desktop events and app calls run on the single foreground path.
+    unsafe { *core::ptr::addr_of_mut!(VOICEOS_STATUS) = status.into() };
+}
 
 #[derive(Default)]
 pub struct KernelHost {
@@ -132,6 +138,11 @@ impl Host for KernelHost {
         settings.push((key.into(), value.into()));
     }
     fn setting(&self, key: &str) -> Option<String> {
+        if key == "voiceos.status" {
+            // SAFETY: status updates and app calls run serially on the foreground path.
+            let status = unsafe { (*core::ptr::addr_of!(VOICEOS_STATUS)).clone() };
+            return (!status.is_empty()).then_some(status);
+        }
         // SAFETY: single foreground kernel path.
         let settings = unsafe { &*core::ptr::addr_of!(SETTINGS) };
         settings

@@ -448,7 +448,9 @@ fn run(args: Vec<String>, testing: bool) -> Result<(), String> {
     if o.headless || testing || docker {
         c.args(["-display", "none"]);
     } else {
-        c.args(["-display", "gtk"]);
+        // Reacquire guest input automatically when the pointer returns to QEMU,
+        // and keep the host cursor visible while the tablet is in use.
+        c.args(["-display", "gtk,grab-on-hover=on,show-cursor=on"]);
     }
     if o.nic != "none" {
         c.args([

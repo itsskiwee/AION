@@ -22,11 +22,12 @@ program" is the bar; it must work.
 └──────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-* **Desktop:** teal (`color::DESKTOP`) or the Settings colour. Icons are in a left column: a 32×32 box drawn with the
-  palette plus the label underneath. Double-click opens the app.
+* **Desktop:** a dark blue, deliberately pixelated light-beam wallpaper inspired by Windows 10, drawn from coarse
+  square colour blocks with a four-pane mark. App icons are crisp pixel art in a left column with labels underneath.
+  Double-click opens the app.
 * **Taskbar** (bottom, 28 px, `FACE`, raised bevel): an `[AION]` start button that opens the **start menu**, a list of
   every `AppInfo.name` from all app crates plus "Shut down…" and "Restart…". Then one button per open window (pressed =
-  focused; click = focus or restore). At the right: network status and the clock.
+  focused; click = focus or restore). At the right: network status, VoiceOS COM2 link state, and the clock.
 * **Windows:** a 2 px raised frame, a 20 px title bar (`TITLE` when focused, `TITLE_INACTIVE` otherwise) with white title
   text, and `[_]` minimize, `[□]` maximize/restore and `[X]` close buttons. The client area is below the title. Drag the title
   to move; drag the bottom-right 12×12 corner to resize (min 160×100). Click anywhere to focus and raise. Double-click the
