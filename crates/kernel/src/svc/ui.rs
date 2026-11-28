@@ -175,6 +175,7 @@ impl Service for UiService {
                         let volume = (((self.pointer.0 - 86).clamp(0, w as i32 - 172) * 100)
                             / (w as i32 - 172).max(1)) as u8;
                         self.ui.set_volume(volume);
+                        crate::svc::audio::set_volume(volume);
                         bus.publish(Event::PaletteText(alloc::format!(
                             "set_volume {{\"level\":{}}}",
                             volume
