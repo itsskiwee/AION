@@ -1,6 +1,5 @@
-# G4 VOICE — updated 12:20
-Done: VOICE-01: host tests added for DSP, tensor decode/matmul/layer norm, and template matching; clippy clean. VOICE-02: initial stereo downmix, windowed-sinc 48k/16k resampler, energy/ZCR VAD with 300 ms pre-roll and 500 ms hangover, procedural earcons, soft clip mixer. Partial VOICE-03: scalar matmul, layer norm, GELU, f16 and q8_0 decode. Partial VOICE-04: MFCC-style features and DTW; basic no-template fallback included (currently maps voiced input to `open`, not a useful command recognizer).
-Doing: VOICE-03/04 improvements; prioritize hardware and service integration after merge.
-Next: HDA register model/driver and Whisper log-mel + tensor ops.
-Blocked/Needs: G1: `crates/kernel/src/svc/audio.rs` and `svc/stt.rs` stubs, service constructor signatures/access to HAL/event bus; requested scope is owned by G1 but files are not present in this checkout. G1: HAL DMA/MMIO/PCI access contract ready for HDA integration. G2: boot module model fetching/converter hook for Whisper weights.
-Merged to main: pending.
+# G4 VOICE — updated 12:35
+Done: VOICE-01 (merged): initial DSP/tensor/keyword foundations with 7 host tests and clean clippy. VOICE-02: scalar stereo downmix, windowed-sinc 48k/16k resampler, adaptive energy/ZCR VAD with pre-roll/hangover, procedural earcons, soft clip mixer. Partial VOICE-03: scalar matmul, conv1d k=3, layer norm, GELU, softmax, KV cache, f16/q8_0 decode, 80-bin Whisper-style log-mel frontend. Partial VOICE-04: MFCC-style features, DTW templates; built-in fallback returns `open` for voiced audio pending real command templates. Latest merged: log-mel/tensor ops commit a71cd5f.
+Doing: VOICE-03 and VOICE-04 accuracy/recognition; starting VOICE-05.
+Next: HDA CORB/RIRB codec discovery, output/capture paths and mock register tests; then kernel services once G1 lands stubs.
+Blocked/Needs: G1: `crates/kernel/src/svc/audio.rs` + `svc/stt.rs` stubs/constructor signatures and HAL/global accessors. G2: boot-module model retrieval hook for Whisper. Current checkout has no kernel `svc/` tree yet.
