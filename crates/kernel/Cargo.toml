@@ -1,0 +1,20 @@
+[package]
+name = "aunivra-kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[features]
+test-panic = []
+test-exception = []
+test-exception-error = []
+test-double-fault = []
+test-unexpected-irq = []
+test-input = []
+test-graphics = []
+test-allocator = []
+
+[dependencies]
+aunivra-x86-io = { path = "../x86-io" }
+aunivra-boot-protocol = { path = "../boot-protocol" }

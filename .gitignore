@@ -1,0 +1,6 @@
+/target/
+/build/
+*.img
+*.iso
+*.fd
+__pycache__/
