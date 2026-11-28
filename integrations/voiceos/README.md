@@ -24,11 +24,21 @@ names and input schemas; tool calls return local demo results.
 - “AION status” → `system_status` → “AION is ready (mock)”
 - “Set volume to 40” → `set_volume` → “Set volume to 40 (mock)”
 
-The mock does not modify an AION machine. Use the serial transport when the
-COM2-backed MCP service is available; HTTP integration will be documented once
-the authenticated `/mcp` endpoint is implemented.
+The mock does not modify an AION machine. To connect VoiceOS to a running AION
+QEMU instance, expose COM2 as a local TCP socket by adding these QEMU arguments
+if your launcher does not already include them:
 
-The serial forwarding mode is also available in the bridge for the COM2
-endpoint: `aion-voiceos-bridge.exe --serial 127.0.0.1:7778`. It connects the
-VoiceOS stdio process to QEMU's TCP socket. The kernel MCP service still needs
-to be implemented before this command can reach AION tools.
+```text
+-chardev socket,id=mcp,host=127.0.0.1,port=7778,server=on,wait=off
+-device isa-serial,chardev=mcp
+```
+
+Then choose **Launch command (stdio)** for the VoiceOS integration and use:
+
+```text
+C:\path\AION\host\target\release\aion-voiceos-bridge.exe --serial 127.0.0.1:7778
+```
+
+The bridge forwards MCP lines between VoiceOS and the kernel's COM2 MCP
+service. Use `--mock` for the local demo instead. HTTP integration is pending
+the authenticated `/mcp` endpoint.
