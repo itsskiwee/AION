@@ -47,7 +47,9 @@ struct Style {
     scale: i32,
     align: bool,
     display: bool,
+    display_mode: u8,
     margin: i32,
+    pad: i32,
     pre: bool,
 }
 impl Default for Style {
@@ -60,7 +62,9 @@ impl Default for Style {
             scale: 1,
             align: false,
             display: true,
+            display_mode: 0,
             margin: 0,
+            pad: 0,
             pre: false,
         }
     }
@@ -108,7 +112,7 @@ fn walk(
         if matches!(t, "head" | "script" | "meta" | "link" | "style" | "title") {
             return;
         }
-        let block = [
+        let mut block = [
             "html",
             "body",
             "div",
@@ -136,11 +140,6 @@ fn walk(
         if !st.display {
             return;
         }
-        if block && *cx > 8 {
-            *cx = 8;
-            *y += *lh;
-            *lh = 18
-        }
         if matches!(t, "h1" | "h2") {
             st.scale = 2;
             st.bold = true;
@@ -166,6 +165,20 @@ fn walk(
         }
         if !st.display {
             return;
+        }
+        if st.display_mode == 1 {
+            block = false;
+        }
+        if st.display_mode == 2 {
+            block = true;
+        }
+        if block && *cx > 8 {
+            *cx = 8;
+            *y += *lh;
+            *lh = 18;
+        }
+        if block {
+            *cx += st.pad;
         }
         if let Some(bg) = st.bg {
             out.push(Item::Text {
@@ -271,6 +284,43 @@ fn emit_text(
     url: Option<&str>,
 ) {
     let charw = 8 * st.scale;
+    if st.pre {
+        let mut lines = s.split('\n').peekable();
+        while let Some(line) = lines.next() {
+            if !line.is_empty() {
+                let width = line.chars().count() as i32 * charw;
+                let x = if st.align {
+                    8 + ((w - 16 - width) / 2).max(0)
+                } else {
+                    *cx
+                };
+                let r = Rect::new(x, *y, width, 16 * st.scale);
+                out.push(Item::Text {
+                    x,
+                    y: *y,
+                    text: line.into(),
+                    fg: st.color,
+                    bold: st.bold,
+                    scale: st.scale,
+                    underline: st.underline,
+                    rect: r,
+                    bg: st.bg,
+                });
+                if let Some(u) = url {
+                    out.push(Item::Link {
+                        rect: r,
+                        url: u.into(),
+                    });
+                }
+            }
+            *cx = 8;
+            if lines.peek().is_some() {
+                *y += (*lh).max(18);
+            }
+        }
+        *lh = (*lh).max(18);
+        return;
+    }
     let mut line = String::new();
     let mut line_width = 0;
     let flush = |line: &mut String,
@@ -279,9 +329,14 @@ fn emit_text(
                  cx: &mut i32,
                  y: &mut i32| {
         if !line.is_empty() {
-            let r = Rect::new(*cx, *y, *line_width, 16 * st.scale);
+            let draw_x = if st.align && *cx <= 8 {
+                *cx + ((w - 16 - *line_width) / 2).max(0)
+            } else {
+                *cx
+            };
+            let r = Rect::new(draw_x, *y, *line_width, 16 * st.scale);
             out.push(Item::Text {
-                x: *cx,
+                x: draw_x,
                 y: *y,
                 text: core::mem::take(line),
                 fg: st.color,
@@ -297,7 +352,7 @@ fn emit_text(
                     url: u.into(),
                 });
             }
-            *cx += *line_width;
+            *cx = draw_x + *line_width;
             *line_width = 0;
         }
     };
@@ -440,7 +495,15 @@ fn apply_css(st: &mut Style, s: &str) {
             "text-decoration" => st.underline = v.contains("underline"),
             "text-align" => st.align = v == "center",
             "margin" => st.margin = pixels(&v),
-            "display" => st.display = v != "none",
+            "padding" => st.pad = pixels(&v),
+            "display" => {
+                st.display = v != "none";
+                st.display_mode = match v.as_str() {
+                    "block" => 2,
+                    "inline" => 1,
+                    _ => 0,
+                };
+            }
             _ => {}
         }
     }

@@ -610,6 +610,27 @@ mod tests {
         );
     }
     #[test]
+    fn pre_lines_do_not_wrap_and_center_aligns() {
+        let d = parse_html("<center><p>Centered</p></center><pre>01234567890123456789</pre>");
+        let (items, _) = render::layout(&d, 120);
+        let centered = items
+            .iter()
+            .find_map(|i| match i {
+                render::Item::Text { text, x, .. } if text == "Centered" => Some(*x),
+                _ => None,
+            })
+            .unwrap();
+        let pre_width = items
+            .iter()
+            .find_map(|i| match i {
+                render::Item::Text { text, rect, .. } if text.starts_with("012345") => Some(rect.w),
+                _ => None,
+            })
+            .unwrap();
+        assert!(centered > 8);
+        assert!(pre_width > 64);
+    }
+    #[test]
     fn relative_links_resolve_from_bare_hosts_and_paths() {
         assert_eq!(
             resolve_url("http://example.com", "next"),
