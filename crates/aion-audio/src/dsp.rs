@@ -147,18 +147,28 @@ pub enum Earcon {
 }
 /// Synthesize a short mono 16 kHz earcon.
 pub fn earcon(kind: Earcon) -> Vec<i16> {
-    let (freq, dur) = match kind {
-        Earcon::Listen => (660.0, 0.18),
-        Earcon::Success => (880.0, 0.22),
-        Earcon::Error => (220.0, 0.28),
-        Earcon::Confirm => (520.0, 0.24),
+    let (freq, second, dur) = match kind {
+        Earcon::Listen => (660.0, None, 0.18),
+        Earcon::Success => (880.0, None, 0.22),
+        Earcon::Error => (220.0, None, 0.28),
+        Earcon::Confirm => (520.0, Some(780.0), 0.34),
     };
     let n = (dur * 16000.0) as usize;
     let mut v = vec![0; n];
     for (i, s) in v.iter_mut().enumerate() {
         let t = i as f32 / 16000.0;
-        let env = (1.0 - i as f32 / n as f32).min(t * 50.0);
-        *s = (libm::sinf(2.0 * core::f32::consts::PI * freq * t) * env * 5000.0) as i16;
+        let (tone, local_t, local_n) = if let Some(second) = second {
+            let split = n / 2;
+            if i < split {
+                (freq, t, split)
+            } else {
+                (second, (i - split) as f32 / 16000.0, n - split)
+            }
+        } else {
+            (freq, t, n)
+        };
+        let env = (1.0 - local_t * 16000.0 / local_n as f32).min(local_t * 50.0);
+        *s = (libm::sinf(2.0 * core::f32::consts::PI * tone * local_t) * env * 5000.0) as i16;
     }
     v
 }

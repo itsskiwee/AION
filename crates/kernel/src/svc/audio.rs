@@ -187,6 +187,24 @@ impl Service for AudioService {
         }
     }
 
+    fn on_event(&mut self, event: &Event, _bus: &mut dyn EventBus) {
+        let kind = match event {
+            Event::Listening(ListenState::Listening) => Some(Earcon::Listen),
+            Event::ToolFinished { result, .. } => Some(
+                if matches!(result.card, Some(aion_abi::Card::Confirm { .. })) {
+                    Earcon::Confirm
+                } else if result.ok {
+                    Earcon::Success
+                } else {
+                    Earcon::Error
+                },
+            ),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            play_earcon(kind);
+        }
+    }
 }
 
 impl AudioDevice for AudioService {
