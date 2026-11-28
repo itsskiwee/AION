@@ -1,4 +1,347 @@
-//! aion-ui: see PLAN.md and prompts/ for the owner and scope.
+//! Voice-first AION compositor primitives.
 #![cfg_attr(not(test), no_std)]
 
 extern crate alloc;
+
+use aion_abi::{Card, Event, ListenState, NetState};
+use alloc::vec;
+use alloc::vec::Vec;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+/// ARGB software canvas. All coordinates are clipped to the canvas; callers
+/// render here and copy dirty regions to the framebuffer without reading it.
+pub struct Canvas {
+    pub width: usize,
+    pub height: usize,
+    pub stride: usize,
+    pub pixels: Vec<u32>,
+}
+
+impl Canvas {
+    pub fn new(width: usize, height: usize) -> Self {
+        let stride = width;
+        Self {
+            width,
+            height,
+            stride,
+            pixels: vec![0xff000000; stride.saturating_mul(height)],
+        }
+    }
+    pub fn clear(&mut self, color: u32) {
+        self.pixels.fill(color);
+    }
+    fn blend(&mut self, x: i32, y: i32, color: u32, coverage: u8) {
+        if x < 0 || y < 0 || x as usize >= self.width || y as usize >= self.height {
+            return;
+        }
+        let i = y as usize * self.stride + x as usize;
+        let a = ((color >> 24) as u32 * coverage as u32 + 127) / 255;
+        if a == 255 {
+            self.pixels[i] = color;
+            return;
+        }
+        let old = self.pixels[i];
+        let inv = 255 - a;
+        let channel = |shift| {
+            ((((color >> shift) & 255u32) * a + ((old >> shift) & 255u32) * inv + 127u32) / 255u32)
+                & 255u32
+        };
+        self.pixels[i] = 0xff000000u32 | channel(16) << 16 | channel(8) << 8 | channel(0);
+    }
+    pub fn fill_rect(&mut self, r: Rect, color: u32) {
+        let x0 = r.x.max(0);
+        let y0 = r.y.max(0);
+        let x1 = (r.x.saturating_add(r.w)).min(self.width as i32);
+        let y1 = (r.y.saturating_add(r.h)).min(self.height as i32);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                self.blend(x, y, color, 255);
+            }
+        }
+    }
+    pub fn rounded_rect(&mut self, r: Rect, radius: i32, color: u32) {
+        if r.w <= 0 || r.h <= 0 {
+            return;
+        }
+        let rad = radius.max(0).min(r.w.min(r.h) / 2);
+        for y in r.y.max(0)..r.y.saturating_add(r.h).min(self.height as i32) {
+            for x in r.x.max(0)..r.x.saturating_add(r.w).min(self.width as i32) {
+                let cx = if x < r.x + rad {
+                    r.x + rad
+                } else if x >= r.x + r.w - rad {
+                    r.x + r.w - rad - 1
+                } else {
+                    x
+                };
+                let cy = if y < r.y + rad {
+                    r.y + rad
+                } else if y >= r.y + r.h - rad {
+                    r.y + r.h - rad - 1
+                } else {
+                    y
+                };
+                let dx = x - cx;
+                let dy = y - cy;
+                let d2 = dx * dx + dy * dy;
+                let rr = rad * rad;
+                if d2 <= rr {
+                    self.blend(x, y, color, 255);
+                } else if d2 <= rr + 2 * rad {
+                    self.blend(
+                        x,
+                        y,
+                        color,
+                        255u8.saturating_sub(((d2 - rr) * 255 / (2 * rad).max(1)) as u8),
+                    );
+                }
+            }
+        }
+    }
+    pub fn circle(&mut self, cx: i32, cy: i32, radius: i32, color: u32) {
+        let r2 = radius * radius;
+        for y in (cy - radius).max(0)..(cy + radius + 1).min(self.height as i32) {
+            for x in (cx - radius).max(0)..(cx + radius + 1).min(self.width as i32) {
+                let d = (x - cx) * (x - cx) + (y - cy) * (y - cy);
+                if d <= r2 {
+                    self.blend(x, y, color, 255);
+                } else if d <= r2 + radius * 2 {
+                    self.blend(
+                        x,
+                        y,
+                        color,
+                        (255 - (d - r2) * 255 / (2 * radius).max(1)) as u8,
+                    );
+                }
+            }
+        }
+    }
+    pub fn radial_glow(&mut self, cx: i32, cy: i32, radius: i32, rgb: u32, strength: u8) {
+        let r2 = radius.max(1) * radius.max(1);
+        for y in (cy - radius).max(0)..(cy + radius + 1).min(self.height as i32) {
+            for x in (cx - radius).max(0)..(cx + radius + 1).min(self.width as i32) {
+                let d = (x - cx) * (x - cx) + (y - cy) * (y - cy);
+                if d < r2 {
+                    let a = (strength as i32 * (r2 - d) / r2) as u8;
+                    self.blend(x, y, (u32::from(a) << 24) | (rgb & 0xffffff), 255);
+                }
+            }
+        }
+    }
+    pub fn blit(&mut self, x: i32, y: i32, w: usize, h: usize, src: &[u32], src_stride: usize) {
+        for sy in 0..h {
+            for sx in 0..w {
+                let si = sy * src_stride + sx;
+                if si < src.len() {
+                    self.blend(x + sx as i32, y + sy as i32, src[si], 255);
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct UiCard {
+    card: Card,
+    born_ns: u64,
+}
+
+pub struct Ui {
+    pub listen: ListenState,
+    pub net: NetState,
+    pub mic_level: u8,
+    transcript: Option<(alloc::string::String, bool, u64)>,
+    cards: Vec<UiCard>,
+    toast: Option<(alloc::string::String, alloc::string::String, u64)>,
+}
+impl Default for Ui {
+    fn default() -> Self {
+        Self {
+            listen: ListenState::Idle,
+            net: NetState::Offline,
+            mic_level: 0,
+            transcript: None,
+            cards: Vec::new(),
+            toast: None,
+        }
+    }
+}
+impl Ui {
+    pub fn on_event(&mut self, event: &Event, now_ns: u64) {
+        match event {
+            Event::Listening(s) => self.listen = *s,
+            Event::MicLevel(level) => self.mic_level = (*level).min(100),
+            Event::Net(state) => self.net = *state,
+            Event::Transcript { text, is_final } => {
+                self.transcript = Some((text.clone(), *is_final, now_ns))
+            }
+            Event::ToolFinished { result, .. } => {
+                if let Some(card) = &result.card {
+                    self.cards.push(UiCard {
+                        card: card.clone(),
+                        born_ns: now_ns,
+                    });
+                    if self.cards.len() > 4 {
+                        self.cards.remove(0);
+                    }
+                }
+            }
+            Event::Notify { title, body } => {
+                self.toast = Some((title.clone(), body.clone(), now_ns))
+            }
+            _ => {}
+        }
+    }
+    /// Draws a complete frame and returns the screen area changed by this UI.
+    pub fn render(&self, now_ns: u64, c: &mut Canvas) -> Vec<Rect> {
+        let w = c.width as i32;
+        let h = c.height as i32;
+        c.clear(0xff0b0e18);
+        // Subtle ambient color fields establish depth without a blur pass.
+        c.radial_glow(w / 2, h / 2, h / 2, 0x17275a, 45);
+        let beat = ((now_ns / 1_000_000 / 900) % 1000) as i32;
+        let pulse = if self.listen == ListenState::Idle {
+            beat.min(500).max(0) * 8 / 500
+        } else {
+            0
+        };
+        let orb = w.min(h) * 22 / 100 + pulse;
+        let (rgb, alpha) = match self.listen {
+            ListenState::Idle => (0x7185ff, 75),
+            ListenState::Listening => (0x54d9ff, 130),
+            ListenState::Thinking => (0xa07bff, 100),
+            ListenState::Speaking => (0x67f0c4, 120),
+        };
+        c.radial_glow(w / 2, h * 42 / 100, orb * 2, rgb, alpha);
+        c.circle(w / 2, h * 42 / 100, orb, 0xff171d35);
+        c.circle(w / 2, h * 42 / 100, orb * 9 / 10, 0xff26345f);
+        c.circle(w / 2, h * 42 / 100, orb * 7 / 10, 0xff425fa7);
+        c.circle(w / 2, h * 42 / 100, orb / 2, 0xff91b7ff);
+        // status pill and mic meter
+        c.rounded_rect(
+            Rect {
+                x: 32,
+                y: 28,
+                w: 220,
+                h: 48,
+            },
+            24,
+            0xff171d2b,
+        );
+        let online = matches!(self.net, NetState::Online { .. });
+        c.circle(56, 52, 6, if online { 0xff55ddb0 } else { 0xffffb86b });
+        c.fill_rect(
+            Rect {
+                x: 78,
+                y: 47,
+                w: 100,
+                h: 8,
+            },
+            if online { 0xff55ddb0 } else { 0xff657087 },
+        );
+        c.rounded_rect(
+            Rect {
+                x: w - 210,
+                y: 28,
+                w: 178,
+                h: 48,
+            },
+            24,
+            0xff171d2b,
+        );
+        c.rounded_rect(
+            Rect {
+                x: w - 194,
+                y: 47,
+                w: 140 * self.mic_level as i32 / 100,
+                h: 10,
+            },
+            5,
+            0xff69d8ff,
+        );
+        // transcript and card surfaces are intentionally type-ready; glyph atlas hooks follow.
+        if self.transcript.is_some() {
+            c.rounded_rect(
+                Rect {
+                    x: w / 2 - 300,
+                    y: h * 68 / 100,
+                    w: 600,
+                    h: 70,
+                },
+                18,
+                0xc91b2234,
+            );
+        }
+        if !self.cards.is_empty() {
+            let card = &self.cards[self.cards.len() - 1];
+            let age = (now_ns.saturating_sub(card.born_ns) / 1_000_000).min(240) as i32;
+            let x = w - 430 + (240 - age);
+            c.rounded_rect(
+                Rect {
+                    x,
+                    y: h / 2 - 100,
+                    w: 390,
+                    h: 200,
+                },
+                24,
+                0xf01b2232,
+            );
+            if let Card::Confirm { .. } = card.card {
+                c.rounded_rect(
+                    Rect {
+                        x: x + 24,
+                        y: h / 2 + 32,
+                        w: 145,
+                        h: 48,
+                    },
+                    14,
+                    0xff236c61,
+                );
+                c.rounded_rect(
+                    Rect {
+                        x: x + 190,
+                        y: h / 2 + 32,
+                        w: 145,
+                        h: 48,
+                    },
+                    14,
+                    0xff56344c,
+                );
+            }
+        }
+        vec![Rect { x: 0, y: 0, w, h }]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn clips_and_blends() {
+        let mut c = Canvas::new(8, 8);
+        c.fill_rect(
+            Rect {
+                x: -3,
+                y: -3,
+                w: 6,
+                h: 6,
+            },
+            0xffff0000,
+        );
+        assert_eq!(c.pixels[0], 0xffff0000);
+        assert_eq!(c.pixels[7], 0xff000000);
+    }
+    #[test]
+    fn renders_frame() {
+        let mut c = Canvas::new(640, 360);
+        Ui::default().render(0, &mut c);
+        assert_eq!(c.pixels.len(), 640 * 360);
+        assert!(c.pixels.iter().any(|p| *p != 0xff0b0e18));
+    }
+}
