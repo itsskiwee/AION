@@ -24,7 +24,6 @@ Done:
 Doing:
 - Wire the G3/G4 readiness markers into the test's required set once their runtime services land.
 - Validate the boot path on Windows 11 with QEMU/OVMF and WHPX.
-- Exercise `crate::modules::get` against a named module from kernel code.
 
 Next:
 - Confirm the CI workflow artifacts and cross-built bridge path on GitHub Actions.
