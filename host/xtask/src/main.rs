@@ -267,7 +267,7 @@ fn run(args: Vec<String>, testing: bool) -> Result<(), String> {
     let accel = o.accel.unwrap_or_else(|| {
         if cfg!(windows) {
             "whpx".into()
-        } else if Path::new("/dev/kvm").exists() {
+        } else if kvm_available() {
             "kvm".into()
         } else {
             "tcg".into()
@@ -303,8 +303,14 @@ fn run(args: Vec<String>, testing: bool) -> Result<(), String> {
                 "type=bind,source={},target=/work/build/esp",
                 root.join("build/esp").display()
             ),
-            "aion-qemu:local",
         ]);
+        if accel == "kvm" {
+            c.args(["--device", "/dev/kvm"]);
+            if let Some(group) = command_output("stat", &["-c", "%g", "/dev/kvm"]) {
+                c.args(["--group-add", &group]);
+            }
+        }
+        c.arg("aion-qemu:local");
     }
     c.current_dir(&root);
     let accel = if accel == "whpx" {
@@ -313,13 +319,14 @@ fn run(args: Vec<String>, testing: bool) -> Result<(), String> {
         &accel
     };
     let esp = "fat:rw:build/esp";
+    let cpu = if accel == "kvm" { "host" } else { "max" };
     c.args([
         "-machine",
         "q35",
         "-accel",
         accel,
         "-cpu",
-        "max",
+        cpu,
         "-smp",
         "4",
         "-m",
@@ -517,6 +524,21 @@ fn command_output(program: &str, args: &[&str]) -> Option<String> {
         .filter(|output| output.status.success())
         .and_then(|output| String::from_utf8(output.stdout).ok())
         .map(|value| value.trim().to_owned())
+}
+
+fn kvm_available() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/kvm")
+            .is_ok()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
 }
 
 fn audio_backend(root: &Path, qemu: &str, docker: bool) -> &'static str {
