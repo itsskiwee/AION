@@ -10,6 +10,7 @@
 - Added snapshots for all apps and a separate Task Manager performance view.
 - Merged system apps and widget refinements into `main` as `9198890` after the rebased `cargo xtask check` passed.
 - Follow-up visual review clipped ListView cells to their columns and added a representative Task Manager applications snapshot.
+- Merged the final ListView spacing refinement into `main` as `899169b` after focused snapshot tests and `cargo xtask check` passed.
 
 ## Doing
 - Nothing.
