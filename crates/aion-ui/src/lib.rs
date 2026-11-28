@@ -268,13 +268,19 @@ pub struct Ui {
     pub last_tool: alloc::string::String,
     pub stt: alloc::string::String,
     pub memory: alloc::string::String,
-    pub rx_bytes: u64,
-    pub tx_bytes: u64,
+    pub rx_bytes: Option<u64>,
+    pub tx_bytes: Option<u64>,
     pub volume: u8,
     pub pointer: (i32, i32),
     palette: Option<alloc::string::String>,
     notes: alloc::string::String,
 }
+
+fn parse_metric(body: &str, prefix: &str) -> Option<u64> {
+    body.split_whitespace()
+        .find_map(|part| part.strip_prefix(prefix)?.parse().ok())
+}
+
 impl Default for Ui {
     fn default() -> Self {
         Self {
@@ -292,8 +298,8 @@ impl Default for Ui {
             last_tool: alloc::string::String::from("No tool calls yet"),
             stt: alloc::string::String::from("STT: unavailable"),
             memory: alloc::string::String::from("Memory: --"),
-            rx_bytes: 0,
-            tx_bytes: 0,
+            rx_bytes: None,
+            tx_bytes: None,
             volume: 70,
             pointer: (20, 20),
             palette: None,
@@ -423,7 +429,10 @@ impl Ui {
                 }
             }
             Event::Notify { title, body } => {
-                if title.contains("NIC") || title.contains("NET") {
+                if title.contains("COUNTERS") {
+                    self.rx_bytes = parse_metric(body, "RX=");
+                    self.tx_bytes = parse_metric(body, "TX=");
+                } else if title.contains("NIC") || title.contains("NET") {
                     self.nic = title.clone();
                     self.mac = body.clone();
                 } else if title.contains("VOICEOS") || title.contains("MCP") {
@@ -517,17 +526,13 @@ impl Ui {
                     c.text_ellipsis(86, 364, &self.audio, w - 172, 20, 0xffdce4f5);
                     c.text_ellipsis(86, 407, &self.stt, w - 172, 20, 0xffdce4f5);
                     c.text_ellipsis(86, 450, &self.memory, w - 172, 20, 0xffa6b1c8);
-                    c.text(
-                        86,
-                        493,
-                        &alloc::format!(
-                            "Network RX {} / TX {} bytes",
-                            self.rx_bytes,
-                            self.tx_bytes
-                        ),
-                        20,
-                        0xffa6b1c8,
-                    );
+                    let counters = match (self.rx_bytes, self.tx_bytes) {
+                        (Some(rx), Some(tx)) => {
+                            alloc::format!("Network RX {} / TX {} bytes", rx, tx)
+                        }
+                        _ => alloc::string::String::from("Network counters unavailable"),
+                    };
+                    c.text(86, 493, &counters, 20, 0xffa6b1c8);
                 }
                 App::Settings => {
                     c.text(
