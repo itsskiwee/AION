@@ -17,6 +17,13 @@ pub struct AgentTools {
     pending: Vec<Event>,
     next_call_id: u64,
     pending_confirmation: Option<ToolCall>,
+    pending_power: Option<(u64, PowerAction)>,
+}
+
+#[derive(Clone, Copy)]
+enum PowerAction {
+    Reboot,
+    Shutdown,
 }
 
 impl AgentTools {
@@ -27,6 +34,7 @@ impl AgentTools {
             pending: Vec::new(),
             next_call_id: 1,
             pending_confirmation: None,
+            pending_power: None,
         }
     }
 
@@ -39,7 +47,7 @@ impl AgentTools {
         {
             if call.id == *call_id {
                 if *yes {
-                    let _ = self.call(call);
+                    self.execute_and_finish(call);
                 } else {
                     self.pending.push(Event::ToolFinished {
                         id: call.id,
@@ -89,6 +97,20 @@ impl AgentTools {
         }
     }
 
+    fn answer_confirmation(&mut self, text: &str) {
+        let answer = match text.trim().to_ascii_lowercase().as_str() {
+            "yes" | "yeah" | "yep" | "confirm" => Some(true),
+            "no" | "nope" | "cancel" => Some(false),
+            _ => None,
+        };
+        if let (Some(yes), Some(call)) = (answer, self.pending_confirmation.as_ref()) {
+            self.pending.push(Event::ConfirmAnswer {
+                call_id: call.id,
+                yes,
+            });
+        }
+    }
+
     fn log_input(&mut self, text: &str, source: aion_abi::Source) {
         let id = self.next_call_id;
         self.next_call_id = self.next_call_id.wrapping_add(1).max(1);
@@ -114,6 +136,32 @@ impl AgentTools {
         for event in self.pending.drain(..) {
             bus.publish(event);
         }
+    }
+
+    fn run_due_power(&mut self, now_ns: u64) {
+        if let Some((deadline, action)) = self.pending_power
+            && now_ns >= deadline
+        {
+            self.pending_power = None;
+            match action {
+                PowerAction::Reboot => crate::platform::reboot(),
+                PowerAction::Shutdown => crate::platform::shutdown(),
+            }
+        }
+    }
+
+    fn execute_and_finish(&mut self, call: ToolCall) -> ToolResult {
+        let args = match json::parse(&call.args_json) {
+            Ok(Value::Object(_)) => json::parse(&call.args_json).unwrap_or(Value::Null),
+            _ => Value::Null,
+        };
+        let mut result = self.run(&call.name, &args);
+        result.text = format_result(&result.text);
+        self.pending.push(Event::ToolFinished {
+            id: call.id,
+            result: result.clone(),
+        });
+        result
     }
 
     fn run(&mut self, name: &str, args: &Value) -> ToolResult {
@@ -223,14 +271,39 @@ impl AgentTools {
                 super::audio::set_volume(0);
                 ok("Muted")
             }
-            "power" | "run_program" => ToolResult {
-                ok: true,
-                text: "This action needs confirmation on AION".into(),
-                card: Some(Card::Confirm {
-                    title: "Confirm action".into(),
-                    body: format!("Allow {name}?"),
-                    call_id: 0,
-                }),
+            "power" => match string_arg(args, "action") {
+                Some("reboot") => {
+                    self.pending_power = Some((
+                        crate::hal::now_ns().saturating_add(750_000_000),
+                        PowerAction::Reboot,
+                    ));
+                    ok("Rebooting")
+                }
+                Some("shutdown") => {
+                    self.pending_power = Some((
+                        crate::hal::now_ns().saturating_add(750_000_000),
+                        PowerAction::Shutdown,
+                    ));
+                    ok("Shutting down")
+                }
+                _ => err("power action must be reboot or shutdown"),
+            },
+            "run_program" => match string_arg(args, "program") {
+                Some(program) => {
+                    let filename = if program.to_ascii_uppercase().ends_with(".ELF") {
+                        program.to_string()
+                    } else {
+                        alloc::format!("{program}.ELF")
+                    };
+                    match crate::modules::get(&filename) {
+                        Some(image) if crate::user_process::run_image(image) => {
+                            ok(format!("Program {program} exited"))
+                        }
+                        Some(_) => err(format!("Could not start {program}")),
+                        None => err(format!("Program {program} is not installed")),
+                    }
+                }
+                None => err("missing program name"),
             },
             _ => err("tool is not implemented yet"),
         };
@@ -257,20 +330,27 @@ impl ToolHost for AgentTools {
             self.next_call_id = self.next_call_id.max(call.id.wrapping_add(1)).max(1);
         }
         self.pending.push(Event::ToolStarted(call.clone()));
-        let args = match json::parse(&call.args_json) {
-            Ok(Value::Object(_)) => json::parse(&call.args_json).unwrap_or(Value::Null),
-            _ => Value::Null,
-        };
-        let mut result = self.run(&call.name, &args);
-        result.text = format_result(&result.text);
-        if let Some(Card::Confirm { call_id, .. }) = &mut result.card {
-            *call_id = call.id;
+        let needs_confirmation = aion_abi::tools::TOOL_SPECS
+            .iter()
+            .any(|spec| spec.name == call.name && spec.confirm);
+        if needs_confirmation && call.source != aion_abi::Source::VoiceOs {
+            let result = ToolResult {
+                ok: true,
+                text: "Waiting for confirmation".into(),
+                card: Some(Card::Confirm {
+                    title: "Confirm action".into(),
+                    body: alloc::format!("Allow {}?", call.name),
+                    call_id: call.id,
+                }),
+            };
+            self.pending_confirmation = Some(call.clone());
+            self.pending.push(Event::ToolFinished {
+                id: call.id,
+                result: result.clone(),
+            });
+            return result;
         }
-        self.pending.push(Event::ToolFinished {
-            id: call.id,
-            result: result.clone(),
-        });
-        result
+        self.execute_and_finish(call)
     }
 }
 
@@ -365,8 +445,9 @@ impl aion_abi::Service for AgentService {
     fn name(&self) -> &'static str {
         "agent"
     }
-    fn poll(&mut self, _now_ns: u64, bus: &mut dyn EventBus) {
+    fn poll(&mut self, now_ns: u64, bus: &mut dyn EventBus) {
         self.tools.publish_pending(bus);
+        self.tools.run_due_power(now_ns);
     }
     fn on_event(&mut self, event: &Event, bus: &mut dyn EventBus) {
         self.tools.observe(event);
@@ -378,7 +459,10 @@ impl aion_abi::Service for AgentService {
             Event::Transcript {
                 text,
                 is_final: true,
-            } => self.tools.route_text(text, aion_abi::Source::NativeVoice),
+            } => {
+                self.tools.route_text(text, aion_abi::Source::NativeVoice);
+                self.tools.answer_confirmation(text);
+            }
             Event::PaletteText(text) => self.tools.route_text(text, aion_abi::Source::Palette),
             _ => {}
         }

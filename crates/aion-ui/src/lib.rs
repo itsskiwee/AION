@@ -366,6 +366,23 @@ impl Ui {
             None
         }
     }
+    pub fn confirm_answer_for_key(&self, key: u8) -> Option<Event> {
+        let card = self.cards.last()?;
+        let Card::Confirm { call_id, .. } = &card.card else {
+            return None;
+        };
+        match key.to_ascii_lowercase() {
+            b'y' => Some(Event::ConfirmAnswer {
+                call_id: *call_id,
+                yes: true,
+            }),
+            b'n' => Some(Event::ConfirmAnswer {
+                call_id: *call_id,
+                yes: false,
+            }),
+            _ => None,
+        }
+    }
     pub fn animating(&self, now_ns: u64) -> bool {
         self.cards
             .last()
@@ -427,6 +444,11 @@ impl Ui {
                         *born_ns = now_ns;
                     }
                 }
+            }
+            Event::ConfirmAnswer { call_id, .. } => {
+                self.cards.retain(|entry| {
+                    !matches!(entry.card, Card::Confirm { call_id: id, .. } if id == *call_id)
+                });
             }
             Event::Notify { title, body } => {
                 if title.contains("COUNTERS") {

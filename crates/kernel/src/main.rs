@@ -25,6 +25,7 @@ mod page_allocator;
 mod paging;
 mod pci;
 mod pic;
+mod platform;
 mod shell;
 mod svc;
 mod timer;
@@ -51,6 +52,7 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
         serial_line("AION: BOOT_INFO_INVALID");
         halt();
     }
+    platform::init(info);
     if cfg!(feature = "test-panic") {
         panic!("deliberate test panic");
     }

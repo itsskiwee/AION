@@ -88,6 +88,10 @@ impl UiService {
         if !pressed {
             return;
         }
+        if let Some(answer) = character.and_then(|key| self.ui.confirm_answer_for_key(key)) {
+            bus.publish(answer);
+            return;
+        }
         if *code == 0x58 {
             self.previous.fill(u32::MAX);
             self.next_frame_ns = 0;
