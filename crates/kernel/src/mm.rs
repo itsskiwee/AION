@@ -179,27 +179,47 @@ pub fn free_contiguous(physical: u64, bytes: usize) {
 /// Map `length` bytes of device registers at `physical` uncached and return
 /// the virtual address of `physical`. Idempotent for already-mapped pages.
 pub fn map_mmio(physical: u64, length: usize) -> Option<*mut u8> {
-    if length == 0 || physical.checked_add(length as u64)? > MAX_PHYS_MAP {
+    // Any physical address (64-bit BARs can sit far above RAM) is mapped at
+    // a virtual address handed out from the 512 GiB MMIO window. Ranges
+    // already mapped are reused, so repeated calls stay idempotent.
+    if length == 0 {
         return None;
     }
     let first = physical & !(PAGE - 1);
-    let last = (physical + length as u64 - 1) & !(PAGE - 1);
-    let mut page = first;
-    while page <= last {
-        let leaf = leaf_entry(MMIO_BASE + page)?;
+    let end = physical.checked_add(length as u64)?.checked_add(PAGE - 1)? & !(PAGE - 1);
+    let pages = (end - first) / PAGE;
+    // SAFETY: foreground-only bookkeeping on the boot CPU.
+    let mappings = unsafe { &mut *ptr::addr_of_mut!(MMIO_MAPPINGS) };
+    if let Some(&(phys, _len, virt)) = mappings
+        .iter()
+        .find(|&&(phys, len, _)| first >= phys && end <= phys + len)
+    {
+        return Some((virt + (physical - phys)) as *mut u8);
+    }
+    // SAFETY: as above.
+    let next = unsafe { &mut *ptr::addr_of_mut!(MMIO_NEXT) };
+    let virt = MMIO_BASE + *next;
+    if (*next).checked_add(pages * PAGE)? > MAX_PHYS_MAP {
+        return None;
+    }
+    for index in 0..pages {
+        let leaf = leaf_entry(virt + index * PAGE)?;
         // SAFETY: leaf points into a page-table page reached via the physical map.
         unsafe {
-            let value = leaf.read_volatile();
-            if value & 1 == 0 {
-                // Present | writable | PWT | PCD (uncached) | no-execute.
-                leaf.write_volatile(page | 0x1b | ptr::addr_of!(NO_EXECUTE).read());
-                asm!("invlpg [{a}]", a = in(reg) (MMIO_BASE + page) as usize, options(nostack, preserves_flags));
-            }
+            // Present | writable | PWT | PCD (uncached) | no-execute.
+            leaf.write_volatile((first + index * PAGE) | 0x1b | ptr::addr_of!(NO_EXECUTE).read());
+            asm!("invlpg [{a}]", a = in(reg) (virt + index * PAGE) as usize, options(nostack, preserves_flags));
         }
-        page += PAGE;
     }
-    Some((MMIO_BASE + physical) as *mut u8)
+    *next += pages * PAGE;
+    mappings.push((first, end - first, virt));
+    Some((virt + (physical - first)) as *mut u8)
 }
+
+/// (physical start, length, virtual start) of every MMIO mapping.
+static mut MMIO_MAPPINGS: alloc::vec::Vec<(u64, u64, u64)> = alloc::vec::Vec::new();
+/// Next free offset inside the MMIO window.
+static mut MMIO_NEXT: u64 = 0;
 
 /// Walk (and create) the 4 KiB leaf entry for `virt` in the kernel tables.
 fn leaf_entry(virt: u64) -> Option<*mut u64> {

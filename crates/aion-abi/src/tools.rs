@@ -1,7 +1,7 @@
 //! Canonical model-facing tool definitions shared by native agent and MCP.
 use crate::ToolSpec;
 const EMPTY: &str = r#"{"type":"object","properties":{},"additionalProperties":false}"#;
-const APP: &str = r#"{"type":"object","properties":{"app":{"type":"string","enum":["notes","files","clock","monitor","settings"]}},"required":["app"],"additionalProperties":false}"#;
+const APP: &str = r#"{"type":"object","properties":{"app":{"type":"string","enum":["calculator","terminal","browser","files","editor","settings","taskmgr","clock","about","notes","monitor"]}},"required":["app"],"additionalProperties":false}"#;
 const PATH: &str = r#"{"type":"object","properties":{"path":{"type":"string","minLength":1}},"required":["path"],"additionalProperties":false}"#;
 const TEXT: &str = r#"{"type":"object","properties":{"text":{"type":"string","minLength":1}},"required":["text"],"additionalProperties":false}"#;
 const LEVEL: &str = r#"{"type":"object","properties":{"level":{"type":"integer","minimum":0,"maximum":100}},"required":["level"],"additionalProperties":false}"#;

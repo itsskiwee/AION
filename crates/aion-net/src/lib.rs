@@ -11,7 +11,7 @@ extern crate alloc;
 pub mod http;
 
 use aion_hal::NetDevice;
-use alloc::{boxed::Box, vec::Vec};
+use alloc::{boxed::Box, vec, vec::Vec};
 
 pub const MTU: usize = 1500;
 const ETH_HEADER: usize = 14;
@@ -124,22 +124,25 @@ pub struct UdpDatagram {
 }
 
 /// Poll-driven network interface. All packet queues are fixed capacity.
+/// Source port of AION's DNS queries; replies arrive on it.
+const DNS_QUERY_PORT: u16 = 49152;
+
 pub struct Interface {
     device: Box<dyn NetDevice>,
     ip: Option<Ipv4Addr>,
     gateway: Option<Ipv4Addr>,
     netmask: Ipv4Addr,
-    rx: [u8; MTU + ETH_HEADER],
-    udp: [Option<UdpDatagram>; 8],
-    arp: [Option<ArpEntry>; ARP_CACHE_SIZE],
+    rx: Vec<u8>,
+    udp: Vec<Option<UdpDatagram>>,
+    arp: Vec<Option<ArpEntry>>,
     pending: Option<PendingFrame>,
     dhcp_state: DhcpState,
     dhcp_xid: u32,
     dhcp_deadline_ns: u64,
     dhcp_expiry_ns: u64,
     dhcp_lease: Option<DhcpLease>,
-    dns: [Option<DnsEntry>; DNS_CACHE_SIZE],
-    tcp: [Option<TcpConnection>; TCP_CONNECTIONS],
+    dns: Vec<Option<DnsEntry>>,
+    tcp: Vec<Option<TcpConnection>>,
     now_ns: u64,
 }
 
@@ -150,17 +153,17 @@ impl Interface {
             ip: None,
             gateway: None,
             netmask: Ipv4Addr([255, 255, 255, 0]),
-            rx: [0; MTU + ETH_HEADER],
-            udp: [None; 8],
-            arp: [None; ARP_CACHE_SIZE],
+            rx: vec![0; MTU + ETH_HEADER],
+            udp: vec![None; 8],
+            arp: vec![None; ARP_CACHE_SIZE],
             pending: None,
             dhcp_state: DhcpState::Init,
             dhcp_xid: 0,
             dhcp_deadline_ns: 0,
             dhcp_expiry_ns: 0,
             dhcp_lease: None,
-            dns: [None; DNS_CACHE_SIZE],
-            tcp: [None, None, None, None],
+            dns: vec![None; DNS_CACHE_SIZE],
+            tcp: (0..TCP_CONNECTIONS).map(|_| None).collect(),
             now_ns: 0,
         }
     }
@@ -273,7 +276,8 @@ impl Interface {
         let body = &p[8..len];
         if src_port == DHCP_SERVER_PORT && dst_port == DHCP_CLIENT_PORT {
             self.process_dhcp(body);
-        } else if u16::from_be_bytes([p[2], p[3]]) == 53 && src_port == 53 {
+        } else if src_port == 53 && dst_port == DNS_QUERY_PORT {
+            // DNS replies come *from* port 53 *to* our query port.
             self.process_dns(body);
         } else {
             let _ = dst;
@@ -630,7 +634,7 @@ impl Interface {
         i += 1;
         p[i..i + 4].copy_from_slice(&[0, 1, 0, 1]);
         i += 4;
-        self.send_udp(dns, 49152, 53, &p[..i])
+        self.send_udp(dns, DNS_QUERY_PORT, 53, &p[..i])
     }
 
     /// Start a client TCP connection. The returned id is polled through this interface.

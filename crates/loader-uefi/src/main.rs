@@ -22,7 +22,9 @@ const MAX_USER_IMAGE_BYTES: usize = 64 * 1024;
 const BOOT_MAP_PAGES: usize = 8;
 const BOOT_MAP_CAPACITY: usize = BOOT_MAP_PAGES * 4096 / size_of::<MemoryRegion>();
 const KERNEL_STACK_TOP: u64 = 0xffff_ffff_8000_0000;
-const KERNEL_STACK_PAGES: usize = 8;
+/// 512 KiB: the desktop (browser layout, TLS, app event handling) needs far more
+/// than the original 32 KiB minimal kernel.
+const KERNEL_STACK_PAGES: usize = 128;
 const FRAMEBUFFER_VIRTUAL_BASE: u64 = 0xffff_ffff_c000_0000;
 const MAX_TRACKED_ALLOCATIONS: usize = 128;
 

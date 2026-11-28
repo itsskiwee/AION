@@ -18,3 +18,27 @@ Integrated: G4 (4 commits), G5 (5), G6 (text-cell UI), G3's uncommitted ARP/DHCP
 - G4: output stream runs but QEMU receives silence (chime not audible) — check SDnCTL/stream-tag handshake and BDL fetch; mic capture path untested.
 - G1: virtio-tablet (1af4:1052) is enumerated but has no driver; PS/2 relative mouse needs click-to-grab in QEMU on Windows. ACPI `\_S5` not found on q35 (`acpi_s5=0`); shutdown falls back to QEMU ports.
 - G6: activity log shows "Tool N" instead of tool names on results; get_screen can lag one event pass behind a UI command.
+
+# Round 5 integration — 14:55
+
+Validated on Linux/QEMU+KVM with the full device set and real internet: desktop with draggable windows, taskbar
+(NET 10.0.2.15 + clock), start menu, 9 apps; Command Prompt (`calc 6*7+sqrt(16)` = 46, `curl`), Calculator, Files,
+Settings, Browser loading `http://example.com` (HTTP 200 via AION's own DNS + TCP + HTTP), VoiceOS `open_app` opening
+desktop windows. `cargo xtask check` and `cargo xtask test` (all markers incl. NIC_READY and NET_DHCP_LEASE) pass.
+
+Fixed during integration:
+- Boot double fault: aion-net `Interface` was 39 KB built on the 32 KiB kernel stack → tables moved to the heap; kernel
+  stack raised to 512 KiB (loader `KERNEL_STACK_PAGES`).
+- virtio-net never probed: capability walk stopped at the first non-vendor capability and read the cap length as 0.
+- `mm::map_mmio` rejected 64-bit BARs above 512 GiB (OVMF places them high) → MMIO window allocator.
+- DNS replies were never accepted (matched dst port 53 instead of src 53 → our query port).
+- VoiceOS/palette `open_app`/`close_app` now open and close desktop windows; tool schema lists the desktop apps.
+- Browser address bar selects all on Ctrl+L / first click, so typing replaces the URL.
+- xtask test expects the `desktop` service (not the retired `ui`).
+
+Known issues:
+- Browser: some elements are dropped (example.com's `<h1>` and the link paragraph didn't render); HTTPS status unverified
+  in-OS (G3 merged a TLS path).
+- Desktop icons are placeholder `?` boxes; taskbar shows no per-window buttons yet.
+- Audio output is still silent (G4's stream handshake); the mic is untested.
+- DNS needs a working host resolver (fine on Windows; this Docker sandbox needed an explicit resolver).

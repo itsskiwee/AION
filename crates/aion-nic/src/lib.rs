@@ -135,11 +135,13 @@ impl VirtioNet {
         let mut visited = [false; 256];
         while cap >= 0x40 && !visited[cap as usize] {
             visited[cap as usize] = true;
-            let header = cfg16(pci, dev.addr, cap as u16);
-            if header & 0xff != 0x09 {
-                break;
+            let next = cfg8(pci, dev.addr, cap as u16 + 1);
+            // Skip non-vendor capabilities (MSI-X etc. come first on QEMU).
+            if cfg8(pci, dev.addr, cap as u16) != 0x09 {
+                cap = next;
+                continue;
             }
-            let len = ((header >> 16) & 0xff) as u8;
+            let len = cfg8(pci, dev.addr, cap as u16 + 2);
             let cfg_type = cfg8(pci, dev.addr, cap as u16 + 3);
             let bar_idx = cfg8(pci, dev.addr, cap as u16 + 4) as usize;
             if bar_idx < 6
@@ -168,7 +170,7 @@ impl VirtioNet {
                     }
                 }
             }
-            cap = cfg8(pci, dev.addr, cap as u16 + 1);
+            cap = next;
         }
         let common = common?;
         let notify_base = notify_cap?;

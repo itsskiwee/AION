@@ -1,5 +1,5 @@
 //! Pixel desktop service: owns the WM and bridges kernel events/framebuffer.
-use aion_abi::{Event, EventBus, Service};
+use aion_abi::{Event, EventBus, Service, UiCommand};
 use aion_gui::{AppInfo, Host, Surface, WindowInfo};
 use aion_wm::{Desktop, MouseInput};
 use alloc::{boxed::Box, vec::Vec};
@@ -200,6 +200,25 @@ impl Service for DesktopService {
                 );
                 self.buttons = *buttons;
                 self.input(None, now);
+            }
+            // VoiceOS / palette `open_app` and `close_app` drive desktop windows.
+            Event::UiCommand(UiCommand::OpenApp(name)) => {
+                let id = match name.as_str() {
+                    "notes" => "editor",
+                    "monitor" => "taskmgr",
+                    "command prompt" | "cmd" | "shell" => "terminal",
+                    "home" => return,
+                    other => other,
+                };
+                if self.desktop.open(id).is_some() {
+                    self.dirty = true;
+                }
+            }
+            Event::UiCommand(UiCommand::CloseApp) => {
+                if let Some(id) = self.desktop.focused {
+                    self.desktop.close(id);
+                    self.dirty = true;
+                }
             }
             _ => {}
         }

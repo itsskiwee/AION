@@ -36,6 +36,8 @@ pub struct Browser {
     view_w: i32,
     view_h: i32,
     address_focus: bool,
+    /// The whole address is selected: the next typed character replaces it.
+    address_selected: bool,
     hover_url: String,
     mouse: (i32, i32),
     cursor: usize,
@@ -58,6 +60,7 @@ impl Browser {
             view_w: 640,
             view_h: 400,
             address_focus: false,
+            address_selected: false,
             hover_url: String::new(),
             mouse: (0, 0),
             cursor: 0,
@@ -297,11 +300,26 @@ impl App for Browser {
             } => {
                 if *ctrl && (*ch == Some('l') || *ch == Some('L')) {
                     self.address_focus = true;
+                    self.address_selected = true;
                     self.cursor = self.address.len();
                     self.dirty = true;
                     return true;
                 }
                 if self.address_focus {
+                    // Typing or Backspace over a selected address replaces it;
+                    // Home/End/arrows just drop the selection.
+                    if self.address_selected {
+                        self.address_selected = false;
+                        let typed = ch.is_some_and(|c| c.is_ascii_graphic() || c == ' ');
+                        if typed || *code == 0x0e {
+                            self.address.clear();
+                            self.cursor = 0;
+                            if *code == 0x0e {
+                                self.dirty = true;
+                                return true;
+                            }
+                        }
+                    }
                     match *code {
                         0x1c => {
                             self.address_focus = false;
@@ -402,8 +420,11 @@ impl App for Browser {
                         self.navigate(&s, host, true);
                         return true;
                     }
+                    // First click selects the whole address (like any browser).
+                    self.address_selected = !self.address_focus;
                     self.address_focus = true;
                     self.cursor = self.address.len();
+                    self.dirty = true;
                     return true;
                 }
                 if *x >= self.view_w - 12 && *y >= TOOLBAR_H && *y < self.view_h - STATUS_H {
@@ -440,8 +461,18 @@ impl App for Browser {
         let ar = Rect::new(132, 4, (self.view_w - 180).max(48), 24);
         p.fill(ar, color::WHITE);
         p.bevel(ar, false);
-        p.text(ar.x + 4, 8, &self.address, color::TEXT);
-        if self.address_focus {
+        if self.address_focus && self.address_selected {
+            p.text_bg(
+                ar.x + 4,
+                8,
+                &self.address,
+                color::SELECTION_TEXT,
+                color::SELECTION,
+            );
+        } else {
+            p.text(ar.x + 4, 8, &self.address, color::TEXT);
+        }
+        if self.address_focus && !self.address_selected {
             let cx = ar.x
                 + 4
                 + aion_gui::text_width(&self.address[..self.cursor.min(self.address.len())]);

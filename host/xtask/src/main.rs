@@ -10,7 +10,7 @@ use std::{
 
 const KERNEL_TARGET: &str = "x86_64-unknown-none";
 const UEFI_TARGET: &str = "x86_64-unknown-uefi";
-const SERVICES: &[&str] = &["net", "stt", "agent", "mcp", "ui"];
+const SERVICES: &[&str] = &["net", "audio", "stt", "agent", "mcp", "desktop"];
 const MARKERS: &[&str] = &["KERNEL_ENTRY", "HEAP_READY", "TIMER_ALIVE"];
 const LATER_MARKERS: &[&str] = &["NIC_READY", "NET_DHCP_LEASE", "AUDIO_READY"];
 

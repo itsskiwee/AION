@@ -303,7 +303,22 @@ impl AgentTools {
                 None => err("missing query"),
             },
             "open_app" => match string_arg(args, "app") {
-                Some(app) if ["notes", "files", "clock", "monitor", "settings"].contains(&app) => {
+                Some(app)
+                    if [
+                        "calculator",
+                        "terminal",
+                        "browser",
+                        "files",
+                        "editor",
+                        "settings",
+                        "taskmgr",
+                        "clock",
+                        "about",
+                        "notes",
+                        "monitor",
+                    ]
+                    .contains(&app) =>
+                {
                     self.pending
                         .push(Event::UiCommand(UiCommand::OpenApp(app.into())));
                     if app == "files"
