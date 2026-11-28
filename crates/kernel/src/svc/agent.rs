@@ -319,6 +319,10 @@ impl aion_abi::Service for AgentService {
     fn on_event(&mut self, event: &Event, bus: &mut dyn EventBus) {
         self.tools.observe(event);
         match event {
+            Event::ToolStarted(call) => bus.publish(Event::Status {
+                key: "agent",
+                value: call.name.clone(),
+            }),
             Event::Transcript {
                 text,
                 is_final: true,

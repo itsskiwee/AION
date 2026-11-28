@@ -10,7 +10,9 @@ struct McpService {
     len: usize,
     tools: super::agent::AgentTools,
     com2_ready: bool,
-    status_reported: bool,
+    last_valid_request_ns: Option<u64>,
+    reported_link: Option<bool>,
+    mode_reported: bool,
 }
 
 impl Service for McpService {
@@ -18,21 +20,28 @@ impl Service for McpService {
         "mcp"
     }
 
-    fn poll(&mut self, _now_ns: u64, bus: &mut dyn EventBus) {
-        if !self.status_reported {
-            bus.publish(Event::Notify {
-                title: "VOICEOS MCP".into(),
-                body: if self.com2_ready {
-                    "COM2 UART ready; HTTP :7777 status unavailable".into()
-                } else {
-                    "COM2 unavailable; HTTP :7777 status unavailable".into()
-                },
+    fn poll(&mut self, now_ns: u64, bus: &mut dyn EventBus) {
+        let linked = self.com2_ready
+            && self
+                .last_valid_request_ns
+                .is_some_and(|seen| now_ns.saturating_sub(seen) < 60_000_000_000);
+        if self.reported_link != Some(linked) {
+            bus.publish(Event::Status {
+                key: "voiceos",
+                value: if linked { "COM2 OK" } else { "NO LINK" }.into(),
             });
-            self.status_reported = true;
+            self.reported_link = Some(linked);
+        }
+        if !self.mode_reported {
+            bus.publish(Event::Status {
+                key: "mode",
+                value: "Offline".into(),
+            });
+            self.mode_reported = true;
         }
         while let Some(byte) = aion_x86_io::com2_read_byte() {
             if byte == b'\n' {
-                self.handle_line(bus);
+                self.handle_line(now_ns, bus);
                 self.len = 0;
             } else if self.len < self.line.len() {
                 self.line[self.len] = byte;
@@ -51,13 +60,23 @@ impl Service for McpService {
 }
 
 impl McpService {
-    fn handle_line(&mut self, bus: &mut dyn EventBus) {
+    fn handle_line(&mut self, now_ns: u64, bus: &mut dyn EventBus) {
         if self.len == 0 || self.len >= self.line.len() {
             return;
         }
         let Ok(request) = core::str::from_utf8(&self.line[..self.len]) else {
             return;
         };
+        if valid_json_rpc_request(request) {
+            self.last_valid_request_ns = Some(now_ns);
+            if self.reported_link != Some(true) {
+                bus.publish(Event::Status {
+                    key: "voiceos",
+                    value: "COM2 OK".into(),
+                });
+                self.reported_link = Some(true);
+            }
+        }
         let response = aion_mcp::rpc::handle(&mut self.tools, request);
         self.tools.publish_pending(bus);
         if response == "null" {
@@ -76,6 +95,22 @@ pub fn create() -> Option<Box<dyn Service>> {
         len: 0,
         tools: super::agent::AgentTools::new(),
         com2_ready,
-        status_reported: false,
+        last_valid_request_ns: None,
+        reported_link: None,
+        mode_reported: false,
     }))
+}
+
+fn valid_json_rpc_request(request: &str) -> bool {
+    use aion_abi::json::Value;
+    let Ok(Value::Object(fields)) = aion_abi::json::parse(request) else {
+        return false;
+    };
+    let has_version = fields.iter().any(|(key, value)| {
+        key == "jsonrpc" && matches!(value, Value::String(version) if version == "2.0")
+    });
+    let has_method = fields
+        .iter()
+        .any(|(key, value)| key == "method" && matches!(value, Value::String(_)));
+    has_version && has_method
 }

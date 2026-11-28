@@ -95,6 +95,11 @@ pub enum Event {
         id: u64,
         result: ToolResult,
     },
+    /// A short-lived or persistent service status for the UI status bar and Monitor.
+    Status {
+        key: &'static str,
+        value: String,
+    },
     /// User answered a Confirm card (voice or click).
     ConfirmAnswer {
         call_id: u64,
