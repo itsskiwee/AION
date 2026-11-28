@@ -261,6 +261,19 @@ pub struct Ui {
     cards: Vec<UiCard>,
     toast: Option<(alloc::string::String, alloc::string::String, u64)>,
     app: Option<App>,
+    pub nic: alloc::string::String,
+    pub mac: alloc::string::String,
+    pub voiceos: alloc::string::String,
+    pub audio: alloc::string::String,
+    pub last_tool: alloc::string::String,
+    pub stt: alloc::string::String,
+    pub memory: alloc::string::String,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub volume: u8,
+    pub pointer: (i32, i32),
+    palette: Option<alloc::string::String>,
+    notes: alloc::string::String,
 }
 impl Default for Ui {
     fn default() -> Self {
@@ -272,6 +285,19 @@ impl Default for Ui {
             cards: Vec::new(),
             toast: None,
             app: None,
+            nic: alloc::string::String::from("NIC --"),
+            mac: alloc::string::String::from("MAC --"),
+            voiceos: alloc::string::String::from("VoiceOS: waiting"),
+            audio: alloc::string::String::from("Audio: unavailable"),
+            last_tool: alloc::string::String::from("No tool calls yet"),
+            stt: alloc::string::String::from("STT: unavailable"),
+            memory: alloc::string::String::from("Memory: --"),
+            rx_bytes: 0,
+            tx_bytes: 0,
+            volume: 70,
+            pointer: (20, 20),
+            palette: None,
+            notes: alloc::string::String::new(),
         }
     }
 }
@@ -292,6 +318,52 @@ impl Ui {
     }
     pub fn current_app(&self) -> Option<App> {
         self.app
+    }
+    pub fn palette(&self) -> Option<&str> {
+        self.palette.as_deref()
+    }
+    pub fn set_palette(&mut self, value: Option<alloc::string::String>) {
+        self.palette = value;
+    }
+    pub fn append_palette(&mut self, ch: char) {
+        if let Some(value) = &mut self.palette {
+            value.push(ch);
+        }
+    }
+    pub fn set_volume(&mut self, value: u8) {
+        self.volume = value.min(100);
+    }
+    pub fn add_note(&mut self, value: &str) {
+        if !self.notes.is_empty() {
+            self.notes.push('\n');
+        }
+        self.notes.push_str(value);
+    }
+    pub fn confirm_answer_at(&self, x: i32, y: i32, width: i32, height: i32) -> Option<Event> {
+        let card = self.cards.last()?;
+        let Card::Confirm { call_id, .. } = &card.card else {
+            return None;
+        };
+        let left = width - 430 + 24;
+        let top = height / 2 + 32;
+        if (top..top + 48).contains(&y) && (left..left + 145).contains(&x) {
+            Some(Event::ConfirmAnswer {
+                call_id: *call_id,
+                yes: true,
+            })
+        } else if (top..top + 48).contains(&y) && (left + 166..left + 311).contains(&x) {
+            Some(Event::ConfirmAnswer {
+                call_id: *call_id,
+                yes: false,
+            })
+        } else {
+            None
+        }
+    }
+    pub fn animating(&self, now_ns: u64) -> bool {
+        self.cards
+            .last()
+            .is_some_and(|card| now_ns.saturating_sub(card.born_ns) < 240_000_000)
     }
     pub fn screen_description(&self) -> alloc::string::String {
         use alloc::format;
@@ -329,6 +401,7 @@ impl Ui {
                 self.transcript = Some((text.clone(), *is_final, now_ns))
             }
             Event::ToolFinished { result, .. } => {
+                self.last_tool = alloc::format!("{}: {}", self.last_tool, result.text);
                 if let Some(card) = &result.card {
                     self.cards.push(UiCard {
                         card: card.clone(),
@@ -340,7 +413,36 @@ impl Ui {
                 }
             }
             Event::Notify { title, body } => {
+                if title.contains("NIC") || title.contains("NET") {
+                    self.nic = title.clone();
+                    self.mac = body.clone();
+                } else if title.contains("VOICEOS") || title.contains("MCP") {
+                    self.voiceos = alloc::format!("{}: {}", title, body);
+                } else if title.contains("AUDIO") || title.contains("MIC") {
+                    self.audio = alloc::format!("{}: {}", title, body);
+                } else if title.contains("STT") {
+                    self.stt = alloc::format!("{}: {}", title, body);
+                } else if title.contains("MEM") {
+                    self.memory = alloc::format!("{}: {}", title, body);
+                }
                 self.toast = Some((title.clone(), body.clone(), now_ns))
+            }
+            Event::ToolStarted(call) => {
+                self.last_tool = alloc::format!("Running {}", call.name);
+                self.cards.push(UiCard {
+                    card: Card::Text {
+                        title: alloc::string::String::from("TOOL RUNNING"),
+                        body: call.name.clone(),
+                    },
+                    born_ns: now_ns,
+                });
+                if self.cards.len() > 4 {
+                    self.cards.remove(0);
+                }
+            }
+            Event::Pointer { dx, dy, .. } => {
+                self.pointer.0 = self.pointer.0.saturating_add(*dx);
+                self.pointer.1 = self.pointer.1.saturating_add(*dy);
             }
             _ => {}
         }
@@ -376,18 +478,98 @@ impl Ui {
                 20,
                 0xffa6b1c8,
             );
+            match app {
+                App::Notes => {
+                    c.rounded_rect(
+                        Rect {
+                            x: 86,
+                            y: 205,
+                            w: w - 172,
+                            h: h - 280,
+                        },
+                        18,
+                        0xff0d1320,
+                    );
+                    c.text_wrapped(112, 246, &self.notes, w - 224, 20, 0xffdce4f5);
+                }
+                App::Monitor => {
+                    c.text_ellipsis(86, 235, &self.nic, w - 172, 20, 0xffdce4f5);
+                    c.text_ellipsis(86, 278, &self.mac, w - 172, 20, 0xffa6b1c8);
+                    c.text_ellipsis(86, 321, &self.voiceos, w - 172, 20, 0xffdce4f5);
+                    c.text_ellipsis(86, 364, &self.audio, w - 172, 20, 0xffdce4f5);
+                    c.text_ellipsis(86, 407, &self.stt, w - 172, 20, 0xffdce4f5);
+                    c.text_ellipsis(86, 450, &self.memory, w - 172, 20, 0xffa6b1c8);
+                    c.text(
+                        86,
+                        493,
+                        &alloc::format!(
+                            "Network RX {} / TX {} bytes",
+                            self.rx_bytes,
+                            self.tx_bytes
+                        ),
+                        20,
+                        0xffa6b1c8,
+                    );
+                }
+                App::Settings => {
+                    c.text(
+                        86,
+                        235,
+                        &alloc::format!("Speaker volume: {}%", self.volume),
+                        22,
+                        0xffdce4f5,
+                    );
+                    c.rounded_rect(
+                        Rect {
+                            x: 86,
+                            y: 265,
+                            w: (w - 172).max(1),
+                            h: 22,
+                        },
+                        11,
+                        0xff273149,
+                    );
+                    c.rounded_rect(
+                        Rect {
+                            x: 86,
+                            y: 265,
+                            w: (w - 172).max(1) * self.volume as i32 / 100,
+                            h: 22,
+                        },
+                        11,
+                        0xff69d8ff,
+                    );
+                    c.text(86, 330, "Click the slider to set volume", 18, 0xffa6b1c8);
+                }
+                App::Clock => {
+                    let secs = now_ns / 1_000_000_000;
+                    c.text(
+                        86,
+                        270,
+                        &alloc::format!(
+                            "Uptime {:02}:{:02}:{:02}",
+                            secs / 3600,
+                            (secs / 60) % 60,
+                            secs % 60
+                        ),
+                        36,
+                        0xffdce4f5,
+                    );
+                }
+                App::Files => c.text(
+                    86,
+                    235,
+                    "Files are available through VoiceOS tools",
+                    20,
+                    0xffdce4f5,
+                ),
+            }
             c.circle(w - 130, h - 130, 52, 0xff344a83);
             return vec![Rect { x: 0, y: 0, w, h }];
         }
         // Subtle ambient color fields establish depth without a blur pass.
         c.radial_glow(w / 2, h / 2, h / 2, 0x17275a, 45);
-        let beat = ((now_ns / 1_000_000 / 900) % 1000) as i32;
-        let pulse = if self.listen == ListenState::Idle {
-            beat.clamp(0, 500) * 8 / 500
-        } else {
-            0
-        };
-        let orb = w.min(h) * 22 / 100 + pulse;
+        let orb = w.min(h) * 22 / 100;
         let (rgb, alpha) = match self.listen {
             ListenState::Idle => (0x7185ff, 75),
             ListenState::Listening => (0x54d9ff, 130),
@@ -460,6 +642,71 @@ impl Ui {
             20,
             0xffdce4f5,
         );
+        // Large system-health panel, kept on the idle screen for room viewing.
+        let px = 40;
+        let py = 112;
+        let pw = (w / 3).max(300).min(w - 80);
+        c.rounded_rect(
+            Rect {
+                x: px,
+                y: py,
+                w: pw,
+                h: 340,
+            },
+            22,
+            0xe9161e2d,
+        );
+        c.text(px + 24, py + 42, "SYSTEM HEALTH", 20, 0xfff4f6fc);
+        let ip = match self.net {
+            NetState::Online { ip } => alloc::format!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3]),
+            NetState::Connecting => alloc::string::String::from("Connecting"),
+            NetState::Offline => alloc::string::String::from("Offline"),
+        };
+        c.text_ellipsis(
+            px + 24,
+            py + 82,
+            &alloc::format!("{}  {}", self.nic, ip),
+            pw - 48,
+            16,
+            0xffdce4f5,
+        );
+        c.text_ellipsis(px + 24, py + 116, &self.mac, pw - 48, 15, 0xffa6b1c8);
+        c.text_ellipsis(px + 24, py + 158, &self.audio, pw - 48, 16, 0xffdce4f5);
+        c.text_ellipsis(px + 24, py + 194, &self.voiceos, pw - 48, 16, 0xffdce4f5);
+        c.text_ellipsis(px + 24, py + 236, &self.stt, pw - 48, 15, 0xffa6b1c8);
+        c.text_ellipsis(px + 24, py + 273, &self.memory, pw - 48, 15, 0xffa6b1c8);
+        c.text_ellipsis(px + 24, py + 311, &self.last_tool, pw - 48, 15, 0xffdce4f5);
+        if let Some(palette) = &self.palette {
+            c.rounded_rect(
+                Rect {
+                    x: w / 4,
+                    y: h / 5,
+                    w: w / 2,
+                    h: 230,
+                },
+                20,
+                0xf0253046,
+            );
+            c.text(w / 4 + 24, h / 5 + 40, "COMMAND", 16, 0xff69d8ff);
+            c.text_ellipsis(w / 4 + 24, h / 5 + 76, palette, w / 2 - 48, 22, 0xfff4f6fc);
+            let mut shown = 0;
+            for spec in aion_abi::tools::TOOL_SPECS {
+                if palette.is_empty() || spec.name.contains(palette.as_str()) {
+                    c.text(
+                        w / 4 + 24,
+                        h / 5 + 112 + shown * 25,
+                        spec.name,
+                        15,
+                        0xffa6b1c8,
+                    );
+                    shown += 1;
+                    if shown == 4 {
+                        break;
+                    }
+                }
+            }
+        }
+        c.circle(self.pointer.0, self.pointer.1, 7, 0xffffffff);
         if let Some((text, is_final, _)) = &self.transcript {
             c.rounded_rect(
                 Rect {

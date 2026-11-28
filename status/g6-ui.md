@@ -1,6 +1,6 @@
-# G6 UI — updated 12:02
-Done: UI-01 merged (`9e9cb1d`); UI-02 font atlas, text draw, wrap and ellipsis; UI-03 PNG snapshots generated in `build/ui-snapshots/`; UI-04 orb/transcript/card/toast/status visuals; UI-08 app surface stubs and open/close/screen-description API.
-Doing: UI-08 app content.
-Next: UI-05/06 integration when G1's services/input/graphics hooks land; UI-07 when G5's `UiCommand` ABI event lands.
-Blocked/Needs: UI-05 needs G1 `graphics::back_buffer() -> (&mut [u32], w, h, stride)` and UI service stub; as specified by TASKS.md G5 should publish `Event::UiCommand(..)` for UI-07. I will handle these when available.
-Merged to main: UI-01 `9e9cb1d`; atlas/snapshot `ee26408`; UI scene text `3c7b446`; toast `fd8a21a`.
+# G6 UI — updated 2026-11-28
+Done: UI-01 merged (`9e9cb1d`); UI-02 font atlas, text draw, wrap and ellipsis; UI-03 PNG snapshots in `build/ui-snapshots/`; UI-04 orb/transcript/card/toast/status visuals. UI-05 framebuffer service boots to the UI, logs its real resolution, hides the console by default, and uses event-driven redraws with a 60 Hz cap during card motion. It caches the previous rendered pixels and flushes only their changed bounds. UI-06 pointer, confirm hit testing and printable-key command palette are wired. UI-07 routes `UiCommand`, shows running/finished tool cards. UI-08 Notes, Monitor, Settings and Clock have content surfaces.
+Doing: live telemetry integration as G3/G4/G5 services publish their device/channel status notifications; Monitor currently shows the latest received status values and safe unavailable defaults.
+Next: connect concrete NIC identity/counters, audio device state, STT latency/memory and MCP_READY token events as those service contracts land; WHPX visual/performance pass. Static layers are still rasterized into the scene during card animation; the current cache avoids unchanged framebuffer writes but is not yet an orb-only raster cache.
+Blocked/Needs: device telemetry event producers are still stubs in the shared tree. The UI consumes matching `Event::Notify` messages and `Event::Net`/`MicLevel` now.
+Merged to main: UI-01 `9e9cb1d`; atlas/snapshot `ee26408`; UI scene text `3c7b446`; toast `fd8a21a`; UI-05/06/07/08 `b0aa47b`.
