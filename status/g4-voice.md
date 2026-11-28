@@ -1,6 +1,6 @@
 # G4 Browser — Round 5
 
-Done: Built and merged `aion-browser` (merge commit `a6b2acc`). The app has an AION home/help/search page, address toolbar, history navigation, host-polled HTTP(S), `file://` reads, and browser keyboard/mouse/scroll interaction. Added a lenient HTML tokenizer and indexed DOM tree with attributes, comments, doctype, raw script/style handling, implicit closes, and common/numeric entities. Added default styles, inline and stylesheet declaration support, block/word-wrapped layout, headings, links, lists, preformatted text, rules, image placeholders, and form control placeholders. Cached display list paints visible page contents and a proportional scrollbar.
+Done: Built and merged `aion-browser` (browser commits through `82e6450`). The app has an AION home/help/search page, address toolbar, history navigation, host-polled HTTP(S), `file://` reads, and browser keyboard/mouse/scroll interaction. Added a lenient HTML tokenizer and indexed DOM tree with attributes, comments, doctype, raw script/style handling, implicit closes, and common/numeric entities. Added default styles, inline and stylesheet declaration support, block/word-wrapped layout, headings, links, lists, preformatted text, rules, image placeholders, and form control placeholders. Cached display list paints visible page contents and a proportional scrollbar that responds to track clicks. Relative links resolve from bare hosts and nested paths.
 
 Doing: None.
 
