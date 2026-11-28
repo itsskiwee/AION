@@ -352,10 +352,11 @@ impl ListView {
         p.bevel(self.rect, false);
         let mut x = self.rect.x + 2;
         for (i, w) in self.columns.iter().enumerate() {
-            p.fill(Rect::new(x, self.rect.y + 2, *w, 18), color::FACE);
-            p.bevel(Rect::new(x, self.rect.y + 2, *w, 18), true);
+            let mut cell = p.sub(Rect::new(x, self.rect.y + 2, *w, 18));
+            cell.fill(Rect::new(0, 0, *w, 18), color::FACE);
+            cell.bevel(Rect::new(0, 0, *w, 18), true);
             let title = self.headers.get(i).map(String::as_str).unwrap_or("");
-            p.text(x + 3, self.rect.y + 3, title, color::TEXT);
+            cell.text(3, 1, title, color::TEXT);
             x += *w;
         }
         for vis in 0..self.visible() {
@@ -380,8 +381,12 @@ impl ListView {
             };
             let mut xx = self.rect.x + 4;
             for (i, w) in self.columns.iter().enumerate() {
+                if i > 0 {
+                    p.vline(xx - 2, y, self.row_height, color::SHADOW);
+                }
                 if let Some(v) = self.rows[idx].get(i) {
-                    p.text(xx, y + 2, v, fg);
+                    let mut cell = p.sub(Rect::new(xx, y, *w, self.row_height));
+                    cell.text(4, 2, v, fg);
                 }
                 xx += *w;
             }

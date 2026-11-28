@@ -696,6 +696,37 @@ mod tests {
             )
             .unwrap();
         }
+        let mut applications = TaskManager::new();
+        applications.windows = alloc::vec![
+            WindowInfo {
+                id: 1,
+                app_id: "settings",
+                title: "Settings".into()
+            },
+            WindowInfo {
+                id: 2,
+                app_id: "clock",
+                title: "Clock".into()
+            },
+            WindowInfo {
+                id: 3,
+                app_id: "browser",
+                title: "Browser".into()
+            },
+        ];
+        applications.list.set_rows(
+            applications
+                .windows
+                .iter()
+                .map(|w| alloc::vec![format!("{} ({})", w.title, w.app_id), format!("#{}", w.id)])
+                .collect(),
+        );
+        let sample = render_app(&mut applications, true);
+        std::fs::write(
+            "../../build/ui-snapshots/taskmgr.png",
+            aion_gui::png::encode(&sample),
+        )
+        .unwrap();
         let mut performance = TaskManager::new();
         performance.tab = 1;
         let mut host = MockHost::default();

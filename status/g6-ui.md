@@ -9,6 +9,7 @@
 - Implemented Task Manager applications and performance views, Clock hands/digital time and About system summary.
 - Added snapshots for all apps and a separate Task Manager performance view.
 - Merged system apps and widget refinements into `main` as `9198890` after the rebased `cargo xtask check` passed.
+- Follow-up visual review clipped ListView cells to their columns and added a representative Task Manager applications snapshot.
 
 ## Doing
 - Nothing.
