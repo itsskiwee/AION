@@ -12,3 +12,5 @@ nobody is blocked meanwhile, since every crate and contract already exists on ma
 | `G4-voice.md` | HDA audio, mic, DSP, offline STT | `status/g4-voice.md` |
 | `G5-agent.md` | Tool Registry, intents, online LLM, VoiceOS MCP | `status/g5-agent.md` |
 | `G6-ui.md` | Voice-first compositor and apps | `status/g6-ui.md` |
+
+If an agent stops early, paste `CONTINUE.md` into its existing session.
