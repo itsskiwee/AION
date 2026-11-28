@@ -7,6 +7,7 @@ Merged to main:
 - `00839ee` — Docker QEMU defaults to headless mode and timed run verified.
 - `755354e` — Auto KVM selection mapped through Docker and boot verified.
 - `0319002` — `--timeout 0` retains the no-timeout behavior.
+- `8a080ec` — CI cross-build adds the Windows GNU target to the pinned Rust toolchain.
 
 Done:
 - **BOOT-01:** Rust `cargo xtask build|run|test|check` is implemented; release builds and `cargo xtask check` pass.
