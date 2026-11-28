@@ -6,3 +6,6 @@ license.workspace = true
 
 [dependencies]
 aion-abi = { path = "../aion-abi" }
+
+[build-dependencies]
+fontdue = "0.9"

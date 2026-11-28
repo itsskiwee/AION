@@ -144,6 +144,45 @@ impl Canvas {
             }
         }
     }
+    pub fn text(&mut self, x: i32, baseline: i32, text: &str, size: u8, color: u32) {
+        let atlas: &[u8] = match size {
+            0..=17 => include_bytes!(concat!(env!("OUT_DIR"), "/atlas-15.bin")),
+            18..=23 => include_bytes!(concat!(env!("OUT_DIR"), "/atlas-20.bin")),
+            24..=40 => include_bytes!(concat!(env!("OUT_DIR"), "/atlas-28.bin")),
+            _ => include_bytes!(concat!(env!("OUT_DIR"), "/atlas-56.bin")),
+        };
+        let mut x = x;
+        for ch in text.bytes() {
+            let mut off = 0usize;
+            while off + 7 <= atlas.len() {
+                let c = atlas[off];
+                let w = atlas[off + 1] as usize;
+                let h = atlas[off + 2] as usize;
+                let ymin = atlas[off + 4] as i8 as i32;
+                let advance = u16::from_le_bytes([atlas[off + 5], atlas[off + 6]]) as i32;
+                let start = off + 7;
+                let end = start.saturating_add(w * h);
+                if end > atlas.len() {
+                    break;
+                }
+                if c == ch {
+                    for gy in 0..h {
+                        for gx in 0..w {
+                            self.blend(
+                                x + gx as i32,
+                                baseline - ymin - h as i32 + gy as i32,
+                                color,
+                                atlas[start + gy * w + gx],
+                            );
+                        }
+                    }
+                    x += advance;
+                    break;
+                }
+                off = end;
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
