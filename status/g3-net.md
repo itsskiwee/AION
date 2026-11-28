@@ -2,6 +2,8 @@
 
 Updated 2026-11-28.
 
+Merged into main as `81a000c` after `cargo xtask check` passed.
+
 ## Done
 
 - NET-02/03/04/08 groundwork on main: Ethernet/IPv4/UDP, ARP, DHCP client, DNS A cache, and HTTP request/response parser APIs. Existing host protocol tests cover slirp DHCP values `10.0.2.15`, `10.0.2.2`, and `10.0.2.3`.
