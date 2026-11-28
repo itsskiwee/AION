@@ -6,6 +6,9 @@
 
 extern crate alloc;
 
+pub mod json;
+pub mod registry;
+
 use alloc::string::String;
 use alloc::vec::Vec;
 
