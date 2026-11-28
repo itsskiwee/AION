@@ -7,7 +7,7 @@ use alloc::string::String;
 
 /// "offline", "connecting" or the IPv4 address (status bar, Settings).
 pub fn status() -> String {
-    String::from("offline")
+    crate::svc::net::status()
 }
 
 pub fn http_request(

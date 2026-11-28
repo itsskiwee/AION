@@ -264,11 +264,11 @@ impl Interface {
         let sender_ip = Ipv4Addr(p[14..18].try_into().unwrap());
         let target_ip = Ipv4Addr(p[24..28].try_into().unwrap());
         self.learn_arp(ip, mac, self.now_ns);
-        if let Some(pending) = self.pending {
-            if pending.ip == ip {
-                self.pending = None;
-                self.transmit_ip_frame(&pending.bytes[..pending.len], mac);
-            }
+        if let Some(pending) = self.pending
+            && pending.ip == ip
+        {
+            self.pending = None;
+            self.transmit_ip_frame(&pending.bytes[..pending.len], mac);
         }
         if op == 1 && self.ip == Some(target_ip) {
             self.send_arp_reply(mac, sender_ip);

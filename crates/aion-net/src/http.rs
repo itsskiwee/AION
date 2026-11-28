@@ -7,7 +7,8 @@
 //! to stream MCP events.
 use alloc::{string::String, vec::Vec};
 
-pub const MAX_BODY: usize = 1024 * 1024;
+pub const MAX_BODY: usize = 4 * 1024 * 1024;
+const MAX_HEADER: usize = 64 * 1024;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
     pub method: String,
@@ -21,6 +22,205 @@ pub enum HttpError {
     Invalid,
     BodyTooLarge,
     Io,
+}
+
+/// Parsed cleartext HTTP URL. TLS is selected by the client when `secure` is set.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Url {
+    pub host: String,
+    pub port: u16,
+    pub path_and_query: String,
+    pub secure: bool,
+}
+
+impl Url {
+    pub fn parse(input: &str) -> Result<Self, HttpError> {
+        let (secure, rest) = if let Some(rest) = input.strip_prefix("http://") {
+            (false, rest)
+        } else if let Some(rest) = input.strip_prefix("https://") {
+            (true, rest)
+        } else {
+            return Err(HttpError::Invalid);
+        };
+        let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let authority = &rest[..authority_end];
+        if authority.is_empty() || authority.contains('@') || authority.contains('[') {
+            return Err(HttpError::Invalid);
+        }
+        let (host, port) = match authority.rsplit_once(':') {
+            Some((h, p)) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => {
+                let port = p.parse::<u16>().map_err(|_| HttpError::Invalid)?;
+                if h.is_empty() || port == 0 {
+                    return Err(HttpError::Invalid);
+                }
+                (h, port)
+            }
+            Some((_, "")) => return Err(HttpError::Invalid),
+            _ => (authority, if secure { 443 } else { 80 }),
+        };
+        if host.len() > 253
+            || !host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        {
+            return Err(HttpError::Invalid);
+        }
+        let suffix = &rest[authority_end..];
+        if suffix.contains('#') {
+            return Err(HttpError::Invalid);
+        }
+        let path_and_query = if suffix.is_empty() {
+            String::from("/")
+        } else if suffix.starts_with('?') {
+            alloc::format!("/{suffix}")
+        } else {
+            suffix.into()
+        };
+        Ok(Self {
+            host: host.into(),
+            port,
+            path_and_query,
+            secure,
+        })
+    }
+}
+
+/// Incremental HTTP/1.x response decoder for Content-Length, chunked, and EOF framing.
+#[derive(Default)]
+pub struct ResponseDecoder {
+    bytes: Vec<u8>,
+}
+
+pub type DecodedResponse = (u16, Vec<(String, String)>, Vec<u8>);
+
+impl ResponseDecoder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push(&mut self, input: &[u8], eof: bool) -> Result<Option<DecodedResponse>, HttpError> {
+        let limit = MAX_BODY.saturating_add(MAX_HEADER);
+        if self.bytes.len().saturating_add(input.len()) > limit {
+            return Err(HttpError::BodyTooLarge);
+        }
+        self.bytes.extend_from_slice(input);
+        let Some(head_end) = find(&self.bytes, b"\r\n\r\n") else {
+            return if self.bytes.len() > MAX_HEADER {
+                Err(HttpError::BodyTooLarge)
+            } else {
+                Ok(None)
+            };
+        };
+        if head_end > MAX_HEADER {
+            return Err(HttpError::BodyTooLarge);
+        }
+        let text = core::str::from_utf8(&self.bytes[..head_end]).map_err(|_| HttpError::Invalid)?;
+        let mut lines = text.split("\r\n");
+        let status_line = lines.next().ok_or(HttpError::Invalid)?;
+        let mut words = status_line.split_ascii_whitespace();
+        let version = words.next().ok_or(HttpError::Invalid)?;
+        let status = words
+            .next()
+            .ok_or(HttpError::Invalid)?
+            .parse::<u16>()
+            .map_err(|_| HttpError::Invalid)?;
+        if !(version == "HTTP/1.0" || version == "HTTP/1.1") || !(100..=599).contains(&status) {
+            return Err(HttpError::Invalid);
+        }
+        let mut headers = Vec::new();
+        let mut content_len = None;
+        let mut chunked = false;
+        for line in lines {
+            let (name, value) = line.split_once(':').ok_or(HttpError::Invalid)?;
+            if name.is_empty() || !name.bytes().all(is_token) {
+                return Err(HttpError::Invalid);
+            }
+            let value = value.trim_matches([' ', '\t']);
+            if name.eq_ignore_ascii_case("content-length") {
+                let n = value.parse::<usize>().map_err(|_| HttpError::Invalid)?;
+                if n > MAX_BODY {
+                    return Err(HttpError::BodyTooLarge);
+                }
+                if content_len.is_some_and(|old| old != n) {
+                    return Err(HttpError::Invalid);
+                }
+                content_len = Some(n);
+            }
+            if name.eq_ignore_ascii_case("transfer-encoding") {
+                chunked = value
+                    .split(',')
+                    .any(|v| v.trim().eq_ignore_ascii_case("chunked"));
+            }
+            headers.push((name.into(), value.into()));
+        }
+        let start = head_end + 4;
+        if chunked {
+            let Some(body) = decode_chunks(&self.bytes[start..])? else {
+                return if eof {
+                    Err(HttpError::Invalid)
+                } else {
+                    Ok(None)
+                };
+            };
+            return Ok(Some((status, headers, body)));
+        }
+        if let Some(len) = content_len {
+            if self.bytes.len() < start + len {
+                return if eof {
+                    Err(HttpError::Invalid)
+                } else {
+                    Ok(None)
+                };
+            }
+            return Ok(Some((
+                status,
+                headers,
+                self.bytes[start..start + len].to_vec(),
+            )));
+        }
+        if eof {
+            return Ok(Some((status, headers, self.bytes[start..].to_vec())));
+        }
+        Ok(None)
+    }
+}
+
+fn decode_chunks(input: &[u8]) -> Result<Option<Vec<u8>>, HttpError> {
+    let mut pos = 0usize;
+    let mut out = Vec::new();
+    loop {
+        let Some(line_end) = find(&input[pos..], b"\r\n") else {
+            return Ok(None);
+        };
+        let size_text =
+            core::str::from_utf8(&input[pos..pos + line_end]).map_err(|_| HttpError::Invalid)?;
+        let size_text = size_text.split(';').next().unwrap_or("").trim();
+        if size_text.is_empty() || !size_text.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(HttpError::Invalid);
+        }
+        let size = usize::from_str_radix(size_text, 16).map_err(|_| HttpError::Invalid)?;
+        pos += line_end + 2;
+        if size == 0 {
+            let Some(_trailer_end) = find(&input[pos..], b"\r\n\r\n") else {
+                if input.get(pos..pos + 2) == Some(b"\r\n") {
+                    return Ok(Some(out));
+                }
+                return Ok(None);
+            };
+            return Ok(Some(out));
+        }
+        if out.len().saturating_add(size) > MAX_BODY {
+            return Err(HttpError::BodyTooLarge);
+        }
+        if pos.saturating_add(size).saturating_add(2) > input.len() {
+            return Ok(None);
+        }
+        if &input[pos + size..pos + size + 2] != b"\r\n" {
+            return Err(HttpError::Invalid);
+        }
+        out.extend_from_slice(&input[pos..pos + size]);
+        pos += size + 2;
+    }
 }
 
 impl Request {
@@ -208,6 +408,55 @@ fn reason(status: u16) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_http_urls_and_rejects_unsafe_authorities() {
+        assert_eq!(
+            Url::parse("http://example.com/a?q=1").unwrap(),
+            Url {
+                host: "example.com".into(),
+                port: 80,
+                path_and_query: "/a?q=1".into(),
+                secure: false,
+            }
+        );
+        assert_eq!(Url::parse("https://example.com:8443").unwrap().port, 8443);
+        assert_eq!(
+            Url::parse("http://user@example.com/").err(),
+            Some(HttpError::Invalid)
+        );
+    }
+
+    #[test]
+    fn decodes_content_length_chunked_and_eof_responses() {
+        let mut parser = ResponseDecoder::new();
+        assert!(
+            parser
+                .push(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nte", false)
+                .unwrap()
+                .is_none()
+        );
+        let response = parser.push(b"st", false).unwrap().unwrap();
+        assert_eq!(response.0, 200);
+        assert_eq!(&response.2, b"test");
+
+        let mut parser = ResponseDecoder::new();
+        let response = parser
+            .push(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\ntest\r\n0\r\n\r\n",
+                false,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(&response.2, b"test");
+
+        let mut parser = ResponseDecoder::new();
+        let response = parser
+            .push(b"HTTP/1.0 200 OK\r\n\r\nend", true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(&response.2, b"end");
+    }
     #[test]
     fn parses_keepalive_request() {
         let (b, n) = Request::parse(b"POST /mcp HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}").unwrap();
@@ -220,7 +469,7 @@ mod tests {
     #[test]
     fn rejects_oversized_body() {
         assert_eq!(
-            Request::parse(b"POST / HTTP/1.1\r\nContent-Length: 1048577\r\n\r\n"),
+            Request::parse(b"POST / HTTP/1.1\r\nContent-Length: 4194305\r\n\r\n"),
             Err(HttpError::BodyTooLarge)
         );
     }
