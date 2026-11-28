@@ -28,6 +28,7 @@ fn dispatch() -> Result<(), String> {
     let mut args = env::args().skip(1);
     match args.next().as_deref() {
         Some("build") => build(),
+        Some("user-elf") => user_elf_command(args.collect()),
         Some("run") => run(args.collect(), false),
         Some("test") => run(args.collect(), true),
         Some("check") => check(),
@@ -168,7 +169,48 @@ fn user_elf(extra: &[&str]) -> Vec<u8> {
     out.extend_from_slice(&(PAGE as u64).to_le_bytes());
     out.resize(PAGE, 0);
     out.extend_from_slice(&code);
+    if extra.contains(&"--bad-magic") {
+        out[..4].copy_from_slice(b"BAD!");
+    }
+    if extra.contains(&"--truncated") {
+        out.truncate(32);
+    }
+    if extra.contains(&"--oversized") {
+        out.resize(64 * 1024 + 1, 0);
+    }
     out
+}
+
+fn user_elf_command(args: Vec<String>) -> Result<(), String> {
+    let mut output = None;
+    let mut modes = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--output" => {
+                index += 1;
+                output = Some(PathBuf::from(
+                    args.get(index).ok_or("--output needs a path")?,
+                ));
+            }
+            "--fault" | "--kernel-read" | "--code-write" | "--bad-magic" | "--truncated"
+            | "--oversized" => modes.push(args[index].as_str()),
+            option => return Err(format!("unknown user-elf option {option}")),
+        }
+        index += 1;
+    }
+    let output = output.ok_or("usage: cargo xtask user-elf --output PATH [--fault|--kernel-read|--code-write|--bad-magic|--truncated|--oversized]")?;
+    if let Some(parent) = output
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("creating output directory: {error}"))?;
+    }
+    let bytes = user_elf(&modes);
+    fs::write(&output, &bytes).map_err(|error| format!("writing {}: {error}", output.display()))?;
+    println!("User ELF: {} ({} bytes)", output.display(), bytes.len());
+    Ok(())
 }
 
 #[derive(Default)]
