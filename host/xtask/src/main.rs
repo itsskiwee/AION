@@ -367,7 +367,10 @@ fn run(args: Vec<String>, testing: bool) -> Result<(), String> {
     ]);
     if !o.no_audio {
         if cfg!(windows) {
-            c.args(["-audiodev", "dsound,id=a0"]);
+            c.args([
+                "-audiodev",
+                "dsound,id=a0,in.voices=1,out.voices=1",
+            ]);
         } else if docker {
             c.args(["-audiodev", "wav,id=a0,path=/tmp/aion-audio.wav"]);
         } else {
