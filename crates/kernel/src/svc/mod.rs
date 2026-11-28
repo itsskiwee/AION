@@ -18,6 +18,7 @@ use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 pub mod agent;
 pub mod audio;
+pub mod desktop;
 pub mod mcp;
 pub mod net;
 pub mod stt;
@@ -54,13 +55,14 @@ pub struct Services {
 impl Services {
     pub fn start() -> Self {
         let mut list: Vec<Box<dyn Service>> = Vec::new();
-        let constructors: [fn() -> Option<Box<dyn Service>>; 6] = [
+        let constructors: [fn() -> Option<Box<dyn Service>>; 7] = [
             net::create,
             audio::create,
             stt::create,
             agent::create,
             mcp::create,
-            ui::create,
+            crate::virtio_input::create,
+            desktop::create,
         ];
         let mut log = crate::SerialWriter;
         for create in constructors {

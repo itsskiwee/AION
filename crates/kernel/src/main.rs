@@ -34,6 +34,7 @@ mod svc;
 mod timer;
 #[cfg(target_arch = "x86_64")]
 mod user_process;
+mod virtio_input;
 
 pub(crate) static mut PAGE_ALLOCATOR: page_allocator::PageAllocator =
     page_allocator::PageAllocator::new();
