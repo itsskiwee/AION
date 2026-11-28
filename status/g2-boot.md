@@ -1,5 +1,8 @@
 # G2 BOOT — in progress
 
+Merged to main:
+- `1f9a736` — BOOT-01..06 and BOOT-08 implementation pass.
+
 Done:
 - **BOOT-01:** Rust `cargo xtask build|run|test|check` is implemented; release builds and `cargo xtask check` pass.
 - **BOOT-02:** INIT.ELF is generated in Rust; `tools/legacy/` has been removed.
