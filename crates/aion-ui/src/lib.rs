@@ -410,6 +410,16 @@ impl Ui {
                     if self.cards.len() > 4 {
                         self.cards.remove(0);
                     }
+                } else if let Some(UiCard {
+                    card: Card::Text { title, body },
+                    born_ns,
+                }) = self.cards.last_mut()
+                {
+                    if title == "TOOL RUNNING" {
+                        *title = alloc::string::String::from("TOOL COMPLETE");
+                        *body = result.text.clone();
+                        *born_ns = now_ns;
+                    }
                 }
             }
             Event::Notify { title, body } => {
