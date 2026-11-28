@@ -18,9 +18,20 @@ pub fn understand(text: &str) -> Option<Intent> {
     let found = if [
         "open notes",
         "open my notes",
+        "open the notes",
+        "open the notes app",
+        "open notes app",
         "launch notes",
+        "launch my notes",
+        "launch the notes app",
         "show notes",
         "show my notes",
+        "show the notes app",
+        "bring up notes",
+        "bring up my notes",
+        "go to notes",
+        "start notes",
+        "notes please",
     ]
     .contains(&s)
     {
@@ -29,13 +40,47 @@ pub fn understand(text: &str) -> Option<Intent> {
             object1("app", Value::String("notes".into())),
             96,
         ))
+    } else if [
+        "aion status",
+        "aion system status",
+        "system status",
+        "check aion status",
+        "check system status",
+        "how is aion",
+        "how is aion doing",
+        "status aion",
+        "tell me aion status",
+        "show system status",
+        "aion report",
+    ]
+    .contains(&s)
+    {
+        Some(("system_status", empty(), 96))
     } else if s.contains("what is my ip")
         || s.contains("whats my ip")
         || s.contains("tell me my ip")
         || s.contains("network status")
     {
         Some(("network_status", empty(), 90))
-    } else if ["turn it up", "louder", "volume up", "turn volume up"].contains(&s) {
+    } else if [
+        "turn it up",
+        "louder",
+        "volume up",
+        "turn volume up",
+        "turn the volume up",
+        "increase volume",
+        "increase the volume",
+        "make it louder",
+        "raise volume",
+        "raise the volume",
+        "volume higher",
+        "boost volume",
+        "up the volume",
+        "more volume",
+        "set volume higher",
+    ]
+    .contains(&s)
+    {
         Some(("set_volume", object1("level", Value::Number(75.0)), 92))
     } else if let Some(n) = s
         .strip_prefix("set volume to ")
@@ -70,18 +115,35 @@ pub fn understand(text: &str) -> Option<Intent> {
             object1("action", Value::String("reboot".into())),
             98,
         ))
-    } else if ["mute", "mute volume", "silence"].contains(&s) {
+    } else if [
+        "mute",
+        "mute volume",
+        "silence",
+        "mute the volume",
+        "be quiet",
+        "quiet please",
+    ]
+    .contains(&s)
+    {
         Some(("mute", empty(), 95))
     } else if let Some(app) = s.strip_prefix("open ") {
         let app = app.strip_prefix("the ").unwrap_or(app);
         if ["files", "clock", "monitor", "settings"].contains(&app) {
             Some(("open_app", object1("app", Value::String(app.into())), 88))
+        } else if edit_distance(s, "open notes") <= 2 {
+            Some((
+                "open_app",
+                object1("app", Value::String("notes".into())),
+                100 - (edit_distance(s, "open notes") * 18) as u8,
+            ))
         } else {
             None
         }
     } else {
         let aliases = [
             ("open notes", "open_app", "notes"),
+            ("aion status", "system_status", ""),
+            ("system status", "system_status", ""),
             ("launch notes", "open_app", "notes"),
             ("show notes", "open_app", "notes"),
             ("open files", "open_app", "files"),
@@ -109,12 +171,13 @@ pub fn understand(text: &str) -> Option<Intent> {
                     } else {
                         object1("app", Value::String((*slot).into()))
                     };
-                    Some((*tool, args, conf))
+                    Some((d, *tool, args, conf))
                 } else {
                     None
                 }
             })
-            .min_by_key(|x| edit_distance(s, x.0))
+            .min_by_key(|(distance, _, _, _)| *distance)
+            .map(|(_, tool, args, confidence)| (tool, args, confidence))
     };
     found.map(|(tool, args, confidence)| Intent {
         tool,
@@ -182,6 +245,71 @@ mod tests {
         for (t, tool) in cases {
             assert_eq!(understand(t).unwrap().tool, tool, "{}", t)
         }
+    }
+    #[test]
+    fn keyword_spotter_phrase_coverage() {
+        let phrases = [
+            ("open notes", "open_app"),
+            ("open my notes", "open_app"),
+            ("open the notes", "open_app"),
+            ("open the notes app", "open_app"),
+            ("open notes app", "open_app"),
+            ("launch notes", "open_app"),
+            ("launch my notes", "open_app"),
+            ("launch the notes app", "open_app"),
+            ("show notes", "open_app"),
+            ("show my notes", "open_app"),
+            ("show the notes app", "open_app"),
+            ("bring up notes", "open_app"),
+            ("bring up my notes", "open_app"),
+            ("go to notes", "open_app"),
+            ("start notes", "open_app"),
+            ("notes please", "open_app"),
+            ("turn it up", "set_volume"),
+            ("louder", "set_volume"),
+            ("volume up", "set_volume"),
+            ("turn volume up", "set_volume"),
+            ("turn the volume up", "set_volume"),
+            ("increase volume", "set_volume"),
+            ("increase the volume", "set_volume"),
+            ("make it louder", "set_volume"),
+            ("raise volume", "set_volume"),
+            ("raise the volume", "set_volume"),
+            ("volume higher", "set_volume"),
+            ("boost volume", "set_volume"),
+            ("up the volume", "set_volume"),
+            ("more volume", "set_volume"),
+            ("set volume higher", "set_volume"),
+            ("aion status", "system_status"),
+            ("aion system status", "system_status"),
+            ("system status", "system_status"),
+            ("check aion status", "system_status"),
+            ("check system status", "system_status"),
+            ("how is aion", "system_status"),
+            ("how is aion doing", "system_status"),
+            ("status aion", "system_status"),
+            ("tell me aion status", "system_status"),
+            ("show system status", "system_status"),
+            ("aion report", "system_status"),
+            ("mute", "mute"),
+            ("mute volume", "mute"),
+            ("silence", "mute"),
+            ("mute the volume", "mute"),
+            ("be quiet", "mute"),
+            ("quiet please", "mute"),
+            ("what is my ip", "network_status"),
+            ("whats my ip", "network_status"),
+            ("tell me my ip", "network_status"),
+            ("network status", "network_status"),
+            ("what is my network status", "network_status"),
+            ("check network status", "network_status"),
+        ];
+        assert!(phrases.len() >= 50);
+        for (phrase, expected) in phrases {
+            assert_eq!(understand(phrase).unwrap().tool, expected, "{phrase}");
+        }
+        assert_eq!(understand("open notss").unwrap().tool, "open_app");
+        assert_eq!(understand("aion statuz").unwrap().tool, "system_status");
     }
     #[test]
     fn bounds_volume() {

@@ -11,6 +11,7 @@ pub struct AgentTools {
     network: NetState,
     pending: Vec<Event>,
     next_call_id: u64,
+    pending_confirmation: Option<ToolCall>,
 }
 
 impl AgentTools {
@@ -20,12 +21,62 @@ impl AgentTools {
             network: NetState::Offline,
             pending: Vec::new(),
             next_call_id: 1,
+            pending_confirmation: None,
         }
     }
 
     pub fn observe(&mut self, event: &Event) {
         if let Event::Net(state) = event {
             self.network = *state;
+        }
+        if let Event::ConfirmAnswer { call_id, yes } = event
+            && let Some(call) = self.pending_confirmation.take()
+        {
+            if call.id == *call_id {
+                if *yes {
+                    let _ = self.call(call);
+                } else {
+                    self.pending.push(Event::ToolFinished {
+                        id: call.id,
+                        result: err("Action canceled"),
+                    });
+                }
+            } else {
+                self.pending_confirmation = Some(call);
+            }
+        }
+    }
+
+    pub fn route_text(&mut self, text: &str, source: aion_abi::Source) {
+        let Some(intent) = aion_agent::intent::understand(text) else {
+            return;
+        };
+        let call = ToolCall {
+            id: self.next_call_id,
+            name: intent.tool.into(),
+            args_json: json::stringify(&intent.args),
+            source,
+        };
+        self.next_call_id = self.next_call_id.wrapping_add(1).max(1);
+        if intent.confidence < 80 {
+            self.pending_confirmation = Some(call.clone());
+            self.pending.push(Event::ToolStarted(call.clone()));
+            self.pending.push(Event::ToolFinished {
+                id: call.id,
+                result: ToolResult {
+                    ok: true,
+                    text: intent
+                        .clarify
+                        .unwrap_or_else(|| "Confirm this action".into()),
+                    card: Some(Card::Confirm {
+                        title: "Confirm voice command".into(),
+                        body: format!("Did you mean {}?", call.name),
+                        call_id: call.id,
+                    }),
+                },
+            });
+        } else {
+            let _ = self.call(call);
         }
     }
 
@@ -107,8 +158,12 @@ impl ToolHost for AgentTools {
     }
 
     fn call(&mut self, mut call: ToolCall) -> ToolResult {
-        call.id = self.next_call_id;
-        self.next_call_id = self.next_call_id.wrapping_add(1).max(1);
+        if call.id == 0 {
+            call.id = self.next_call_id;
+            self.next_call_id = self.next_call_id.wrapping_add(1).max(1);
+        } else {
+            self.next_call_id = self.next_call_id.max(call.id.wrapping_add(1)).max(1);
+        }
         self.pending.push(Event::ToolStarted(call.clone()));
         let args = match json::parse(&call.args_json) {
             Ok(Value::Object(_)) => json::parse(&call.args_json).unwrap_or(Value::Null),
@@ -158,5 +213,32 @@ fn err(text: impl Into<String>) -> ToolResult {
 }
 
 pub fn create() -> Option<Box<dyn aion_abi::Service>> {
-    Some(Box::new(super::Stub("agent")))
+    Some(Box::new(AgentService {
+        tools: AgentTools::new(),
+    }))
+}
+
+struct AgentService {
+    tools: AgentTools,
+}
+
+impl aion_abi::Service for AgentService {
+    fn name(&self) -> &'static str {
+        "agent"
+    }
+    fn poll(&mut self, _now_ns: u64, bus: &mut dyn EventBus) {
+        self.tools.publish_pending(bus);
+    }
+    fn on_event(&mut self, event: &Event, bus: &mut dyn EventBus) {
+        self.tools.observe(event);
+        match event {
+            Event::Transcript {
+                text,
+                is_final: true,
+            } => self.tools.route_text(text, aion_abi::Source::NativeVoice),
+            Event::PaletteText(text) => self.tools.route_text(text, aion_abi::Source::Palette),
+            _ => {}
+        }
+        self.tools.publish_pending(bus);
+    }
 }
