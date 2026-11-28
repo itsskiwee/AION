@@ -397,6 +397,24 @@ impl Ui {
                 c.text(x + 241, h / 2 + 62, "NO", 15, 0xfff4f6fc);
             }
         }
+        if let Some((title, body, born)) = &self.toast {
+            if now_ns.saturating_sub(*born) < 4_000_000_000 {
+                let tw = 360;
+                let tx = (w - tw) / 2;
+                c.rounded_rect(
+                    Rect {
+                        x: tx,
+                        y: 92,
+                        w: tw,
+                        h: 82,
+                    },
+                    18,
+                    0xf0253046,
+                );
+                c.text(tx + 18, 122, title, 20, 0xfff4f6fc);
+                c.text(tx + 18, 151, body, 15, 0xffc3cadd);
+            }
+        }
         vec![Rect { x: 0, y: 0, w, h }]
     }
 }
