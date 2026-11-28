@@ -8,14 +8,16 @@ Priorities: **P0** is needed for the demo, **P1** makes the demo strong, **P2** 
 you are blocked. Then take the next unblocked task.
 Every task is done only when it is **merged to main, tested, and main still boots**.
 
-## Snapshot: 2026-11-28 11:50
+## Snapshot: 2026-11-28 12:05
 
-* `main` boots under QEMU + OVMF (KVM, 4 GiB): loader → kernel → page allocator (≈4 GiB managed) → 1024×768
-  framebuffer → ring-3 `INIT.ELF` runs and exits → APIC timer and PS/2 input. Windows run path:
-  `tools/run-windows.ps1` (see `docs/run-on-windows.md`).
-* Merged: G5 `aion_abi::json`, `aion_abi::registry`, `aion_agent::intent` (5 tests); G6 `aion_ui` canvas and orb scene (2 tests).
-* Not merged: G3 `aion-net` start (does not compile), G4 DSP/tensor/keyword skeletons (no tests). **G1 and G2 have not
-  started, and they are the critical path.**
+* `main` (`b4663b6`) is green: fmt OK, 22 host tests pass, every crate builds for bare metal, and it boots under QEMU + OVMF
+  (KVM, 4 GiB) through the ring-3 test program and timer. Windows path: `tools/run-windows.ps1`.
+* Merged since 11:50: NET-01/02 partial (IPv4/UDP/ICMP core, `7ab408e`); VOICE-01/02, VOICE-03/04 partial (DSP, tensor ops,
+  log-mel, keyword DTW); AGENT-02/05 (tool specs, MCP JSON-RPC core); UI-02/03/04, UI-08 partial (fonts, PNG snapshots,
+  widgets, toasts, app surfaces).
+* **Critical path stalled:** G1 has merged nothing (CORE-01..03 not started), and G2's `host/` xtask is uncommitted. G4, G5 and G6
+  are now blocked on CORE-01 (`svc/` stubs), CORE-06 (HAL accessors) and the `graphics::back_buffer()` hook.
+* Agents end their turns within seconds. `tools/agents/run-all.sh` resumes every session automatically (see `tools/agents/`).
 
 ## Demo milestones (integration targets)
 
