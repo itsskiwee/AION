@@ -4,6 +4,7 @@ Merged to main:
 - `1f9a736` — BOOT-01..06 and BOOT-08 implementation pass.
 - `8025b13` — Linux audio backend fallback selection.
 - `6e33fb5` — Exposed Rust `user-elf` generator and legacy test modes.
+- `00839ee` — Docker QEMU defaults to headless mode and timed run verified.
 
 Done:
 - **BOOT-01:** Rust `cargo xtask build|run|test|check` is implemented; release builds and `cargo xtask check` pass.
