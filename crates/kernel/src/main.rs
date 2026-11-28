@@ -284,6 +284,27 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     let com2 = aion_x86_io::com2_init();
     let _ = writeln!(SerialWriter, "AION: COM2 present={}", u8::from(com2));
     timer::initialize();
+    if graphics_enabled {
+        if let Some((width, height)) = graphics::size() {
+            graphics::flush(0, 0, width, height);
+            let start = hal::now_ns();
+            graphics::flush(0, 0, width, height);
+            let before_us = (hal::now_ns().saturating_sub(start)) / 1000;
+            let wc = cpu::enable_framebuffer_wc();
+            graphics::flush(0, 0, width, height);
+            let start = hal::now_ns();
+            graphics::flush(0, 0, width, height);
+            let after_us = (hal::now_ns().saturating_sub(start)) / 1000;
+            let _ = writeln!(
+                SerialWriter,
+                "AION: FB_FLUSH_US full={} before={} after={} wc={}",
+                width * height,
+                before_us,
+                after_us,
+                u8::from(wc)
+            );
+        }
+    }
     let devices = input::initialize();
     serial_line(if devices.mouse {
         "AION: MOUSE_READY"
