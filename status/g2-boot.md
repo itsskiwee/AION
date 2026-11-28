@@ -27,3 +27,5 @@ Doing:
 
 Next:
 - Confirm the CI workflow artifacts and cross-built bridge path on GitHub Actions.
+
+G1 Round 4 request (2026-11-28): please add `-device VGA,vgamem_mb=32` to xtask's QEMU invocation so the GOP preference can reach 1920x1080 reliably, and add `-device virtio-tablet-pci`. The G1 worktree updated only the loader GOP selection code; the current xtask invocation still specifies `VGA,xres=1920,yres=1080` without extra VRAM.
