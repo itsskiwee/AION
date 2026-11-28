@@ -123,7 +123,7 @@ impl VirtioNet {
     fn open(pci: &'static dyn Pci, hal: &'static dyn Hal, dev: &PciDevice) -> Option<Self> {
         pci.enable_bus_master(dev.addr);
         let mut common = None;
-        let mut notify = None;
+        let mut notify_cap = None;
         let mut notify_len = 0u64;
         let mut device_cfg = None;
         let mut notify_mult = 0u32;
@@ -154,7 +154,7 @@ impl VirtioNet {
                         match cfg_type {
                             VIRTIO_PCI_CAP_COMMON if region_len >= 56 => common = Some(base),
                             VIRTIO_PCI_CAP_NOTIFY if len >= 20 && region_len >= 2 => {
-                                notify = Some(base);
+                                notify_cap = Some(base);
                                 notify_len = region_len;
                                 notify_mult = cfg32(pci, dev.addr, cap as u16 + 16);
                             }
@@ -167,7 +167,7 @@ impl VirtioNet {
             cap = cfg8(pci, dev.addr, cap as u16 + 1);
         }
         let common = common?;
-        let notify_base = notify?;
+        let notify_base = notify_cap?;
         let device_cfg = device_cfg?;
         // SAFETY: these pointers are mapped from validated virtio PCI capabilities.
         unsafe {
@@ -224,6 +224,8 @@ impl VirtioNet {
                     | VIRTIO_STATUS_DRIVER_OK,
             );
         }
+        // SAFETY: the RX queue notify pointer is validated inside the mapped capability.
+        unsafe { notify(&rx) };
         Some(Self {
             common,
             device_cfg,
@@ -349,9 +351,6 @@ fn setup_queue(
         }
         let notify_ptr = notify_region.base.add(notify_byte_off as usize);
         write16(common.add(0x1c), 1);
-        if rx {
-            write16(notify_ptr, index);
-        }
         Some(Queue {
             desc,
             avail,

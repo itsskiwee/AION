@@ -82,6 +82,7 @@ impl Service for NetService {
             return;
         };
         interface.poll(now_ns);
+        crate::desktop::net::poll(interface, now_ns);
         if let Some(lease) = interface.dhcp_lease() {
             let ip = lease.address.0;
             if self.online_ip != Some(ip) {

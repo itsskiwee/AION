@@ -11,7 +11,7 @@ extern crate alloc;
 pub mod http;
 
 use aion_hal::NetDevice;
-use alloc::boxed::Box;
+use alloc::{boxed::Box, vec::Vec};
 
 pub const MTU: usize = 1500;
 const ETH_HEADER: usize = 14;
@@ -20,6 +20,9 @@ const ARP_CACHE_SIZE: usize = 8;
 const DNS_CACHE_SIZE: usize = 8;
 const DHCP_CLIENT_PORT: u16 = 68;
 const DHCP_SERVER_PORT: u16 = 67;
+const TCP_CONNECTIONS: usize = 4;
+const TCP_RTO_NS: u64 = 500_000_000;
+const TCP_MAX_RETRIES: u8 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -54,6 +57,36 @@ pub enum DhcpAction {
     Discover,
     Request,
     Renew,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TcpState {
+    SynSent,
+    Established,
+    RemoteClosed,
+    FinWait,
+    Closed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TcpId(pub u8);
+
+struct TcpConnection {
+    local_port: u16,
+    remote_ip: Ipv4Addr,
+    remote_port: u16,
+    state: TcpState,
+    send_next: u32,
+    recv_next: u32,
+    pending_seq: u32,
+    pending_flags: u8,
+    pending: [u8; MTU],
+    pending_len: usize,
+    deadline_ns: u64,
+    retries: u8,
+    rx: [u8; 4096],
+    rx_len: usize,
+    peer_window: u16,
 }
 
 #[derive(Clone, Copy)]
@@ -106,6 +139,7 @@ pub struct Interface {
     dhcp_expiry_ns: u64,
     dhcp_lease: Option<DhcpLease>,
     dns: [Option<DnsEntry>; DNS_CACHE_SIZE],
+    tcp: [Option<TcpConnection>; TCP_CONNECTIONS],
     now_ns: u64,
 }
 
@@ -126,6 +160,7 @@ impl Interface {
             dhcp_expiry_ns: 0,
             dhcp_lease: None,
             dns: [None; DNS_CACHE_SIZE],
+            tcp: [None, None, None, None],
             now_ns: 0,
         }
     }
@@ -157,6 +192,7 @@ impl Interface {
         }
         self.expire_caches(now_ns);
         self.poll_dhcp(now_ns);
+        self.poll_tcp(now_ns);
     }
 
     fn process_frame(&mut self, n: usize) {
@@ -199,6 +235,8 @@ impl Interface {
         }
         if protocol == 17 {
             self.process_udp(src, dst, &payload[..payload_len]);
+        } else if protocol == 6 {
+            self.process_tcp(src, dst, &payload[..payload_len]);
         }
     }
     fn queue_udp(&mut self, src: Ipv4Addr, p: &[u8]) {
@@ -595,6 +633,315 @@ impl Interface {
         self.send_udp(dns, 49152, 53, &p[..i])
     }
 
+    /// Start a client TCP connection. The returned id is polled through this interface.
+    pub fn tcp_connect(
+        &mut self,
+        dst: Ipv4Addr,
+        local_port: u16,
+        dst_port: u16,
+    ) -> Result<TcpId, Error> {
+        if !self.device.link_up() {
+            return Err(Error::NoLink);
+        }
+        if self.ip.is_none() || self.gateway.is_none() {
+            return Err(Error::NoRoute);
+        }
+        if self.tcp.iter().flatten().any(|c| {
+            c.local_port == local_port
+                && c.remote_ip == dst
+                && c.remote_port == dst_port
+                && c.state != TcpState::Closed
+        }) {
+            return Err(Error::WouldBlock);
+        }
+        let slot = self
+            .tcp
+            .iter()
+            .position(|c| c.is_none() || c.as_ref().is_some_and(|v| v.state == TcpState::Closed))
+            .ok_or(Error::WouldBlock)?;
+        let initial = (self.now_ns as u32).rotate_left(7)
+            ^ u32::from(local_port)
+            ^ u32::from(dst_port)
+            ^ u32::from_be_bytes(dst.0);
+        let mut c = TcpConnection {
+            local_port,
+            remote_ip: dst,
+            remote_port: dst_port,
+            state: TcpState::SynSent,
+            send_next: initial.wrapping_add(1),
+            recv_next: 0,
+            pending_seq: initial,
+            pending_flags: 0x02,
+            pending: [0; MTU],
+            pending_len: 0,
+            deadline_ns: self.now_ns.saturating_add(TCP_RTO_NS),
+            retries: 0,
+            rx: [0; 4096],
+            rx_len: 0,
+            peer_window: u16::MAX,
+        };
+        self.send_tcp_segment(local_port, dst, dst_port, initial, 0, 0x02, &[]);
+        c.pending_len = 0;
+        self.tcp[slot] = Some(c);
+        Ok(TcpId(slot as u8))
+    }
+
+    pub fn tcp_state(&self, id: TcpId) -> Option<TcpState> {
+        self.tcp.get(id.0 as usize)?.as_ref().map(|c| c.state)
+    }
+
+    /// Queue at most one segment. Returns bytes accepted; zero means wait for ACK/window.
+    pub fn tcp_send(&mut self, id: TcpId, bytes: &[u8], now_ns: u64) -> Result<usize, Error> {
+        let slot = id.0 as usize;
+        let Some(c) = self.tcp.get_mut(slot).and_then(Option::as_mut) else {
+            return Err(Error::InvalidPacket);
+        };
+        if c.state != TcpState::Established {
+            return Err(Error::NoRoute);
+        }
+        if c.pending_flags != 0 || c.peer_window == 0 || bytes.is_empty() {
+            return Ok(0);
+        }
+        let n = bytes.len().min(MTU - 40).min(c.peer_window as usize);
+        c.pending_seq = c.send_next;
+        c.pending_flags = 0x18;
+        c.pending[..n].copy_from_slice(&bytes[..n]);
+        c.pending_len = n;
+        c.send_next = c.send_next.wrapping_add(n as u32);
+        c.deadline_ns = now_ns.saturating_add(TCP_RTO_NS);
+        c.retries = 0;
+        let (port, ip, remote_port, seq, ack, flags) = (
+            c.local_port,
+            c.remote_ip,
+            c.remote_port,
+            c.pending_seq,
+            c.recv_next,
+            c.pending_flags,
+        );
+        let payload = c.pending[..n].to_vec();
+        self.send_tcp_segment(port, ip, remote_port, seq, ack, flags, &payload);
+        Ok(n)
+    }
+
+    pub fn tcp_receive(&mut self, id: TcpId, out: &mut [u8]) -> Result<usize, Error> {
+        let Some(c) = self.tcp.get_mut(id.0 as usize).and_then(Option::as_mut) else {
+            return Err(Error::InvalidPacket);
+        };
+        let n = c.rx_len.min(out.len());
+        out[..n].copy_from_slice(&c.rx[..n]);
+        c.rx.copy_within(n..c.rx_len, 0);
+        c.rx_len -= n;
+        Ok(n)
+    }
+
+    pub fn tcp_close(&mut self, id: TcpId, now_ns: u64) -> Result<(), Error> {
+        let Some(c) = self.tcp.get_mut(id.0 as usize).and_then(Option::as_mut) else {
+            return Err(Error::InvalidPacket);
+        };
+        if c.state != TcpState::Established && c.state != TcpState::RemoteClosed {
+            return Err(Error::WouldBlock);
+        }
+        c.pending_seq = c.send_next;
+        c.pending_flags = 0x11;
+        c.pending_len = 0;
+        c.send_next = c.send_next.wrapping_add(1);
+        c.state = TcpState::FinWait;
+        c.deadline_ns = now_ns.saturating_add(TCP_RTO_NS);
+        c.retries = 0;
+        let (port, ip, remote_port, seq, ack) = (
+            c.local_port,
+            c.remote_ip,
+            c.remote_port,
+            c.pending_seq,
+            c.recv_next,
+        );
+        self.send_tcp_segment(port, ip, remote_port, seq, ack, 0x11, &[]);
+        Ok(())
+    }
+
+    fn process_tcp(&mut self, src: Ipv4Addr, _dst: Ipv4Addr, p: &[u8]) {
+        if p.len() < 20 {
+            return;
+        }
+        let header_len = usize::from(p[12] >> 4) * 4;
+        if header_len < 20 || header_len > p.len() || tcp_checksum(src, _dst, p) != 0 {
+            return;
+        }
+        let source_port = u16::from_be_bytes([p[0], p[1]]);
+        let dest_port = u16::from_be_bytes([p[2], p[3]]);
+        let seq = u32::from_be_bytes([p[4], p[5], p[6], p[7]]);
+        let ack = u32::from_be_bytes([p[8], p[9], p[10], p[11]]);
+        let flags = p[13];
+        let window = u16::from_be_bytes([p[14], p[15]]);
+        let payload = &p[header_len..];
+        let Some(index) = self.tcp.iter().position(|c| {
+            c.as_ref().is_some_and(|v| {
+                v.local_port == dest_port
+                    && v.remote_ip == src
+                    && v.remote_port == source_port
+                    && v.state != TcpState::Closed
+            })
+        }) else {
+            return;
+        };
+        let mut send_ack = false;
+        type AckReply = (u16, Ipv4Addr, u16, u32, u32, u8, Vec<u8>);
+        let mut reply: Option<AckReply> = None;
+        if let Some(c) = self.tcp[index].as_mut() {
+            if flags & 0x04 != 0 {
+                c.state = TcpState::Closed;
+                c.pending_flags = 0;
+                return;
+            }
+            c.peer_window = window;
+            if flags & 0x10 != 0 && c.pending_flags != 0 {
+                let expected = c
+                    .pending_seq
+                    .wrapping_add(c.pending_len as u32)
+                    .wrapping_add(u32::from(c.pending_flags & 0x03 != 0));
+                if ack == expected {
+                    let closing = c.pending_flags & 0x01 != 0;
+                    c.pending_flags = 0;
+                    c.pending_len = 0;
+                    c.retries = 0;
+                    if closing {
+                        c.state = TcpState::Closed;
+                    }
+                }
+            }
+            if c.state == TcpState::SynSent && flags & 0x12 == 0x12 {
+                if ack != c.send_next {
+                    return;
+                }
+                c.recv_next = seq.wrapping_add(1);
+                c.state = TcpState::Established;
+                c.pending_flags = 0;
+                send_ack = true;
+            } else if c.state == TcpState::Established || c.state == TcpState::FinWait {
+                if !payload.is_empty() {
+                    if seq == c.recv_next {
+                        let n = payload.len().min(c.rx.len().saturating_sub(c.rx_len));
+                        c.rx[c.rx_len..c.rx_len + n].copy_from_slice(&payload[..n]);
+                        c.rx_len += n;
+                        c.recv_next = c.recv_next.wrapping_add(n as u32);
+                    }
+                    send_ack = true;
+                }
+                if flags & 0x01 != 0 && seq.wrapping_add(payload.len() as u32) == c.recv_next {
+                    c.recv_next = c.recv_next.wrapping_add(1);
+                    c.state = TcpState::RemoteClosed;
+                    send_ack = true;
+                }
+            }
+            if send_ack {
+                reply = Some((
+                    c.local_port,
+                    c.remote_ip,
+                    c.remote_port,
+                    c.send_next,
+                    c.recv_next,
+                    0x10,
+                    Vec::new(),
+                ));
+            }
+        }
+        if let Some((lp, ip, rp, s, a, f, bytes)) = reply {
+            self.send_tcp_segment(lp, ip, rp, s, a, f, &bytes);
+        }
+    }
+
+    fn poll_tcp(&mut self, now_ns: u64) {
+        let mut resend = Vec::new();
+        for c in self.tcp.iter_mut().flatten() {
+            if c.pending_flags == 0 || now_ns < c.deadline_ns {
+                continue;
+            }
+            if c.retries >= TCP_MAX_RETRIES {
+                c.state = TcpState::Closed;
+                c.pending_flags = 0;
+                continue;
+            }
+            c.retries += 1;
+            c.deadline_ns =
+                now_ns.saturating_add(TCP_RTO_NS.saturating_mul(1u64 << c.retries.min(4)));
+            resend.push((
+                c.local_port,
+                c.remote_ip,
+                c.remote_port,
+                c.pending_seq,
+                c.recv_next,
+                c.pending_flags,
+                c.pending[..c.pending_len].to_vec(),
+            ));
+        }
+        for (lp, ip, rp, seq, ack, flags, payload) in resend {
+            self.send_tcp_segment(lp, ip, rp, seq, ack, flags, &payload);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn send_tcp_segment(
+        &mut self,
+        src_port: u16,
+        dst: Ipv4Addr,
+        dst_port: u16,
+        seq: u32,
+        ack: u32,
+        flags: u8,
+        payload: &[u8],
+    ) {
+        let Some(src) = self.ip else { return };
+        if payload.len() > MTU - 40 {
+            return;
+        }
+        let mut packet = [0u8; MTU];
+        let total = 40 + payload.len();
+        packet[0] = 0x45;
+        packet[2..4].copy_from_slice(&(total as u16).to_be_bytes());
+        packet[6..8].copy_from_slice(&0x4000u16.to_be_bytes());
+        packet[8] = 64;
+        packet[9] = 6;
+        packet[12..16].copy_from_slice(&src.0);
+        packet[16..20].copy_from_slice(&dst.0);
+        let ip_sum = checksum(&packet[..20]);
+        packet[10..12].copy_from_slice(&ip_sum.to_be_bytes());
+        let tcp = &mut packet[20..total];
+        tcp[0..2].copy_from_slice(&src_port.to_be_bytes());
+        tcp[2..4].copy_from_slice(&dst_port.to_be_bytes());
+        tcp[4..8].copy_from_slice(&seq.to_be_bytes());
+        tcp[8..12].copy_from_slice(&ack.to_be_bytes());
+        tcp[12] = 5 << 4;
+        tcp[13] = flags;
+        tcp[14..16].copy_from_slice(&4096u16.to_be_bytes());
+        tcp[20..].copy_from_slice(payload);
+        let sum = tcp_checksum(src, dst, tcp);
+        tcp[16..18].copy_from_slice(&sum.to_be_bytes());
+        self.route_ip(dst, &packet[..total]);
+    }
+
+    fn route_ip(&mut self, dst: Ipv4Addr, packet: &[u8]) {
+        let Some(src) = self.ip else { return };
+        let next = if (u32::from_be_bytes(dst.0) & u32::from_be_bytes(self.netmask.0))
+            == (u32::from_be_bytes(src.0) & u32::from_be_bytes(self.netmask.0))
+        {
+            dst
+        } else {
+            self.gateway.unwrap_or(dst)
+        };
+        if let Some(entry) = self.arp.iter().flatten().find(|e| e.ip == next) {
+            self.transmit_ip_frame(packet, entry.mac);
+        } else if packet.len() <= MTU {
+            let mut pending = PendingFrame {
+                ip: next,
+                len: packet.len(),
+                bytes: [0; MTU + ETH_HEADER],
+            };
+            pending.bytes[..packet.len()].copy_from_slice(packet);
+            self.pending = Some(pending);
+            self.send_arp_request(next);
+        }
+    }
+
     fn process_dns(&mut self, p: &[u8]) {
         if p.len() < 12 || u16::from_be_bytes([p[2], p[3]]) & 0x8000 == 0 {
             return;
@@ -793,6 +1140,19 @@ pub fn checksum(bytes: &[u8]) -> u16 {
     !(sum as u16)
 }
 
+fn tcp_checksum(src: Ipv4Addr, dst: Ipv4Addr, segment: &[u8]) -> u16 {
+    if segment.len() > MTU {
+        return 0;
+    }
+    let mut pseudo = [0u8; MTU + 12];
+    pseudo[..4].copy_from_slice(&src.0);
+    pseudo[4..8].copy_from_slice(&dst.0);
+    pseudo[9] = 6;
+    pseudo[10..12].copy_from_slice(&(segment.len() as u16).to_be_bytes());
+    pseudo[12..12 + segment.len()].copy_from_slice(segment);
+    checksum(&pseudo[..12 + segment.len()])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -802,6 +1162,31 @@ mod tests {
     struct Mock {
         rx: VecDeque<Vec<u8>>,
         tx: Vec<Vec<u8>>,
+    }
+
+    struct SharedMock {
+        rx: std::rc::Rc<std::cell::RefCell<VecDeque<Vec<u8>>>>,
+        tx: std::rc::Rc<std::cell::RefCell<Vec<Vec<u8>>>>,
+    }
+    impl NetDevice for SharedMock {
+        fn mac(&self) -> [u8; 6] {
+            [2, 0, 0, 0, 0, 1]
+        }
+        fn link_up(&self) -> bool {
+            true
+        }
+        fn transmit(&mut self, frame: &[u8]) -> bool {
+            self.tx.borrow_mut().push(frame.to_vec());
+            true
+        }
+        fn receive(&mut self, out: &mut [u8]) -> Option<usize> {
+            let frame = self.rx.borrow_mut().pop_front()?;
+            if frame.len() > out.len() {
+                return None;
+            }
+            out[..frame.len()].copy_from_slice(&frame);
+            Some(frame.len())
+        }
     }
     impl NetDevice for Mock {
         fn mac(&self) -> [u8; 6] {
@@ -874,6 +1259,143 @@ mod tests {
         let mut i = Interface::new(Box::new(m));
         i.set_ipv4(Ipv4Addr([10, 0, 2, 15]), Ipv4Addr([255, 255, 255, 0]), None);
         assert_eq!(i.send_udp(Ipv4Addr([10, 0, 2, 3]), 1000, 53, b"x"), Ok(()));
+    }
+
+    fn tcp_segment(
+        src: Ipv4Addr,
+        dst: Ipv4Addr,
+        src_port: u16,
+        dst_port: u16,
+        seq: u32,
+        ack: u32,
+        flags: u8,
+        payload: &[u8],
+    ) -> Vec<u8> {
+        let mut p = vec![0u8; 20 + payload.len()];
+        p[0..2].copy_from_slice(&src_port.to_be_bytes());
+        p[2..4].copy_from_slice(&dst_port.to_be_bytes());
+        p[4..8].copy_from_slice(&seq.to_be_bytes());
+        p[8..12].copy_from_slice(&ack.to_be_bytes());
+        p[12] = 5 << 4;
+        p[13] = flags;
+        p[14..16].copy_from_slice(&4096u16.to_be_bytes());
+        p[20..].copy_from_slice(payload);
+        let sum = tcp_checksum(src, dst, &p);
+        p[16..18].copy_from_slice(&sum.to_be_bytes());
+        p
+    }
+
+    fn tcp_frame(src: Ipv4Addr, dst: Ipv4Addr, segment: &[u8]) -> Vec<u8> {
+        let mut frame = vec![0u8; 14 + 20 + segment.len()];
+        frame[..6].copy_from_slice(&[2, 0, 0, 0, 0, 1]);
+        frame[6..12].copy_from_slice(&[2, 0, 0, 0, 0, 2]);
+        frame[12..14].copy_from_slice(&0x0800u16.to_be_bytes());
+        let ip = &mut frame[14..34];
+        ip[0] = 0x45;
+        ip[2..4].copy_from_slice(&((20 + segment.len()) as u16).to_be_bytes());
+        ip[8] = 64;
+        ip[9] = 6;
+        ip[12..16].copy_from_slice(&src.0);
+        ip[16..20].copy_from_slice(&dst.0);
+        let sum = checksum(ip);
+        ip[10..12].copy_from_slice(&sum.to_be_bytes());
+        frame[34..].copy_from_slice(segment);
+        frame
+    }
+
+    #[test]
+    fn tcp_loopback_client_survives_a_dropped_segment() {
+        let local = Ipv4Addr([10, 0, 2, 15]);
+        let remote = Ipv4Addr([10, 0, 2, 2]);
+        let rx = std::rc::Rc::new(std::cell::RefCell::new(VecDeque::new()));
+        let tx = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut i = Interface::new(Box::new(SharedMock {
+            rx: rx.clone(),
+            tx: tx.clone(),
+        }));
+        i.set_ipv4(local, Ipv4Addr([255, 255, 255, 0]), Some(remote));
+        i.learn_arp(remote, [2, 0, 0, 0, 0, 2], 0);
+        let id = i.tcp_connect(remote, 40000, 80).unwrap();
+        let client_next = i.tcp[id.0 as usize].as_ref().unwrap().send_next;
+        let synack = tcp_segment(remote, local, 80, 40000, 700, client_next, 0x12, &[]);
+        rx.borrow_mut().push_back(tcp_frame(remote, local, &synack));
+        i.poll(1);
+        assert_eq!(i.tcp_state(id), Some(TcpState::Established));
+        tx.borrow_mut().clear();
+
+        assert_eq!(i.tcp_send(id, b"GET / HTTP/1.1\r\n\r\n", 2), Ok(18));
+        let first_tx = tx.borrow_mut().pop().unwrap();
+        let first_segment = &first_tx[34..];
+        let first_seq = u32::from_be_bytes(first_segment[4..8].try_into().unwrap());
+        assert_eq!(&first_segment[20..], b"GET / HTTP/1.1\r\n\r\n");
+        // Drop the first segment. The poll timer retransmits the same sequence number.
+        i.poll_tcp(2 + TCP_RTO_NS);
+        let retry = tx.borrow_mut().pop().unwrap();
+        assert_eq!(
+            u32::from_be_bytes(retry[38..42].try_into().unwrap()),
+            first_seq
+        );
+
+        let peer_next = i.tcp[id.0 as usize].as_ref().unwrap().recv_next;
+        let client_after = i.tcp[id.0 as usize].as_ref().unwrap().send_next;
+        let response = tcp_segment(
+            remote,
+            local,
+            80,
+            40000,
+            peer_next,
+            client_after,
+            0x18,
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+        );
+        rx.borrow_mut()
+            .push_back(tcp_frame(remote, local, &response));
+        i.poll(3 + TCP_RTO_NS);
+        let mut out = [0u8; 128];
+        let n = i.tcp_receive(id, &mut out).unwrap();
+        assert_eq!(&out[..n], b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+    }
+
+    #[test]
+    fn tcp_connect_send_ack_and_retransmit_after_loss() {
+        let local = Ipv4Addr([10, 0, 2, 15]);
+        let remote = Ipv4Addr([10, 0, 2, 2]);
+        let mut i = Interface::new(Box::new(Mock {
+            rx: VecDeque::new(),
+            tx: vec![],
+        }));
+        i.set_ipv4(local, Ipv4Addr([255, 255, 255, 0]), Some(remote));
+        i.learn_arp(remote, [2, 0, 0, 0, 0, 2], 0);
+        let id = i.tcp_connect(remote, 40000, 80).unwrap();
+        let client_next = i.tcp[id.0 as usize].as_ref().unwrap().send_next;
+        i.process_tcp(
+            remote,
+            local,
+            &tcp_segment(remote, local, 80, 40000, 900, client_next, 0x12, &[]),
+        );
+        assert_eq!(i.tcp_state(id), Some(TcpState::Established));
+        assert_eq!(i.tcp_send(id, b"ok", 1), Ok(2));
+        let conn = i.tcp[id.0 as usize].as_ref().unwrap();
+        let expected = conn.send_next;
+        let peer_next = conn.recv_next;
+        i.process_tcp(
+            remote,
+            local,
+            &tcp_segment(remote, local, 80, 40000, peer_next, expected, 0x10, &[]),
+        );
+        assert_eq!(i.tcp[id.0 as usize].as_ref().unwrap().pending_flags, 0);
+
+        assert_eq!(i.tcp_send(id, b"lost", 10), Ok(4));
+        i.poll_tcp(10 + TCP_RTO_NS);
+        assert_eq!(i.tcp[id.0 as usize].as_ref().unwrap().retries, 1);
+        for attempt in 1..=TCP_MAX_RETRIES {
+            let deadline = i.tcp[id.0 as usize].as_ref().unwrap().deadline_ns;
+            i.poll_tcp(deadline);
+            if attempt == TCP_MAX_RETRIES {
+                break;
+            }
+        }
+        assert_eq!(i.tcp_state(id), Some(TcpState::Closed));
     }
     fn dhcp_reply(xid: u32, message_type: u8) -> Vec<u8> {
         // BOOTP fixed fields plus RFC 2132 options as emitted by QEMU slirp.
