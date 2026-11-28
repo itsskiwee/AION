@@ -58,19 +58,19 @@ fn validate(schema: &str, args: &Value) -> bool {
     };
     if let Some(Value::Array(req)) = get(&root, "required") {
         for r in req {
-            if let Value::String(k) = r {
-                if !values.iter().any(|(n, _)| n == k) {
-                    return false;
-                }
+            if let Value::String(k) = r
+                && !values.iter().any(|(n, _)| n == k)
+            {
+                return false;
             }
         }
     }
     if let Some(Value::Object(props)) = get(&root, "properties") {
         for (k, v) in values {
-            if let Some(rule) = props.iter().find(|(n, _)| n == k).map(|(_, v)| v) {
-                if !matches_rule(rule, v) {
-                    return false;
-                }
+            if let Some(rule) = props.iter().find(|(n, _)| n == k).map(|(_, v)| v)
+                && !matches_rule(rule, v)
+            {
+                return false;
             }
         }
     }
@@ -89,15 +89,15 @@ fn matches_rule(rule: &Value, v: &Value) -> bool {
         Value::Array(_) => "array",
         Value::Null => "null",
     };
-    if let Some(Value::String(want)) = get(r, "type") {
-        if want != ty {
-            return false;
-        }
+    if let Some(Value::String(want)) = get(r, "type")
+        && want != ty
+    {
+        return false;
     }
-    if let Some(Value::Array(enums)) = get(r, "enum") {
-        if !enums.contains(v) {
-            return false;
-        }
+    if let Some(Value::Array(enums)) = get(r, "enum")
+        && !enums.contains(v)
+    {
+        return false;
     }
     true
 }

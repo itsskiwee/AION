@@ -1,6 +1,6 @@
 # G5 AGENT — updated 2026-11-28
-Done: Added shared `aion_abi::json` Value parser/stringifier and `ToolRegistry` with required/type/enum schema checks; added initial offline intent parser (notes, IP, volume, file, note, power, mute, built-in apps). `cargo test -p aion-abi -p aion-agent` passes (5 tests).
-Doing: Phase 1 offline intent grammar; fuzzy matching and broader phrase coverage remain.
-Next: Expand host phrase coverage, then MCP JSON-RPC lifecycle.
-Blocked/Needs: Shared JSON is available at `aion_abi::json::{parse,stringify,Value}`. G3: please share intended HTTP handler/request interfaces when available; registry currently follows existing `ToolHost` signature.
-Merged to main: not yet.
+Done: AGENT-01 merged. Added edit-distance fallback for the intent matcher. Implemented host-side MCP JSON-RPC initialize/initialized/ping/tools-list/tools-call, batches, error codes, schemas/annotations and tests. `cargo test -p aion-abi -p aion-agent -p aion-mcp` passes; clippy clean; kernel release build passes.
+Doing: AGENT-03 fuzzy intents and phrase coverage (currently initial subset); AGENT-05 core complete, needs deeper protocol validation.
+Next: AGENT-02 tool schemas; AGENT-03 50+ phrases; AGENT-06 HTTP/auth adapter; then service glue and VoiceOS bridge.
+Blocked/Needs: G3: share `aion_net::http::{Request, ResponseWriter, Handler}` signatures when ready. G6: agreed UI command path is `Event::UiCommand(..)`; ABI addition still needed before integration.
+Merged to main: branch contains new MCP core, not yet merged.
