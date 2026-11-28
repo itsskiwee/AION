@@ -53,7 +53,11 @@ impl AgentTools {
     }
 
     pub fn route_text(&mut self, text: &str, source: aion_abi::Source) {
+        self.log_input(text, source);
         let Some(intent) = aion_agent::intent::understand(text) else {
+            if source == aion_abi::Source::Palette {
+                return;
+            }
             return;
         };
         let call = ToolCall {
@@ -83,6 +87,27 @@ impl AgentTools {
         } else {
             let _ = self.call(call);
         }
+    }
+
+    fn log_input(&mut self, text: &str, source: aion_abi::Source) {
+        let id = self.next_call_id;
+        self.next_call_id = self.next_call_id.wrapping_add(1).max(1);
+        let (label, shown) = match source {
+            aion_abi::Source::VoiceOs => ("mcp", text),
+            aion_abi::Source::Palette => ("palette", text),
+            aion_abi::Source::NativeVoice => ("voice", text),
+        };
+        let call = ToolCall {
+            id,
+            name: alloc::format!("{label}: {}", first_line(text, 42)),
+            args_json: aion_abi::json::stringify(&Value::String(shown.into())),
+            source,
+        };
+        self.pending.push(Event::ToolStarted(call));
+        self.pending.push(Event::ToolFinished {
+            id,
+            result: ok(format_result(&format!("Received {label} command",))),
+        });
     }
 
     pub fn publish_pending(&mut self, bus: &mut dyn EventBus) {
@@ -237,6 +262,7 @@ impl ToolHost for AgentTools {
             _ => Value::Null,
         };
         let mut result = self.run(&call.name, &args);
+        result.text = format_result(&result.text);
         if let Some(Card::Confirm { call_id, .. }) = &mut result.card {
             *call_id = call.id;
         }
@@ -296,6 +322,32 @@ fn err(text: impl Into<String>) -> ToolResult {
         ok: false,
         text: text.into(),
         card: None,
+    }
+}
+
+fn first_line(text: &str, max_chars: usize) -> String {
+    text.lines()
+        .next()
+        .unwrap_or("")
+        .chars()
+        .take(max_chars)
+        .collect()
+}
+
+/// Keep the activity renderer's first line short while preserving full details below it.
+fn format_result(text: &str) -> String {
+    let Some((first, rest)) = text.split_once('\n') else {
+        let short = first_line(text, 60);
+        if short.chars().count() == text.chars().count() {
+            return short;
+        }
+        return alloc::format!("{short}\n{text}");
+    };
+    let short = first_line(first, 60);
+    if short.chars().count() == first.chars().count() {
+        alloc::format!("{short}\n{rest}")
+    } else {
+        alloc::format!("{short}\n{first}\n{rest}")
     }
 }
 
