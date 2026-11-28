@@ -9,6 +9,8 @@ struct McpService {
     line: [u8; MAX_LINE],
     len: usize,
     tools: super::agent::AgentTools,
+    com2_ready: bool,
+    status_reported: bool,
 }
 
 impl Service for McpService {
@@ -17,6 +19,17 @@ impl Service for McpService {
     }
 
     fn poll(&mut self, _now_ns: u64, bus: &mut dyn EventBus) {
+        if !self.status_reported {
+            bus.publish(Event::Notify {
+                title: "VOICEOS MCP".into(),
+                body: if self.com2_ready {
+                    "COM2 UART ready; HTTP :7777 status unavailable".into()
+                } else {
+                    "COM2 unavailable; HTTP :7777 status unavailable".into()
+                },
+            });
+            self.status_reported = true;
+        }
         while let Some(byte) = aion_x86_io::com2_read_byte() {
             if byte == b'\n' {
                 self.handle_line(bus);
@@ -57,10 +70,12 @@ impl McpService {
 }
 
 pub fn create() -> Option<Box<dyn Service>> {
-    aion_x86_io::com2_init();
+    let com2_ready = aion_x86_io::com2_init();
     Some(Box::new(McpService {
         line: [0; MAX_LINE],
         len: 0,
         tools: super::agent::AgentTools::new(),
+        com2_ready,
+        status_reported: false,
     }))
 }
