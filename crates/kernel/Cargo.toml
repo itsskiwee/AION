@@ -1,5 +1,5 @@
 [package]
-name = "aunivra-kernel"
+name = "aion-kernel"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,5 +16,5 @@ test-graphics = []
 test-allocator = []
 
 [dependencies]
-aunivra-x86-io = { path = "../x86-io" }
-aunivra-boot-protocol = { path = "../boot-protocol" }
+aion-x86-io = { path = "../x86-io" }
+aion-boot-protocol = { path = "../boot-protocol" }

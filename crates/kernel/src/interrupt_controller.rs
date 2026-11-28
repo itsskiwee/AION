@@ -202,7 +202,7 @@ pub fn unexpected_pic_irq(irq: u8) {
     if active().is_none() && !pic::unexpected(irq) {
         return;
     }
-    crate::serial_write("AUNIVRA: UNEXPECTED_IRQ vector=0x");
+    crate::serial_write("AION: UNEXPECTED_IRQ vector=0x");
     crate::serial_hex(u64::from(0x20 + irq));
     crate::serial_write("\n");
     crate::halt();

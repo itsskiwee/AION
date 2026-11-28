@@ -1,6 +1,6 @@
 //! Physical page allocation from the boot memory map.
 
-use aunivra_boot_protocol::{MemoryRegion, MemoryType};
+use aion_boot_protocol::{MemoryRegion, MemoryType};
 
 // Intel SDM Vol. 3A, 4.5: the initial 4 KiB paging granule.
 const PAGE_SIZE: u64 = 4096;

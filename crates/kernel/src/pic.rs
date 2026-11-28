@@ -1,6 +1,6 @@
 //! Legacy 8259A interrupt-controller setup (Intel 8259A datasheet, ICW1-4).
 
-use aunivra_x86_io::outb;
+use aion_x86_io::outb;
 
 const MASTER_COMMAND: u16 = 0x20;
 const MASTER_DATA: u16 = 0x21;
@@ -40,7 +40,7 @@ pub fn unmask(irq: u8) {
     };
     // SAFETY: called during single-CPU initialization with IF clear.
     unsafe {
-        let mask = aunivra_x86_io::inb(port);
+        let mask = aion_x86_io::inb(port);
         outb(port, mask & !(1 << bit));
     }
 }
@@ -65,7 +65,7 @@ pub fn unexpected(irq: u8) -> bool {
     // leaves the master cascade in service, so acknowledge just the master.
     unsafe {
         outb(command, 0x0b);
-        let in_service = aunivra_x86_io::inb(command) & 0x80 != 0;
+        let in_service = aion_x86_io::inb(command) & 0x80 != 0;
         outb(command, 0x0a);
         if !in_service && irq == 15 {
             outb(MASTER_COMMAND, EOI);

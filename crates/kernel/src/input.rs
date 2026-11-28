@@ -1,7 +1,7 @@
 //! Shared 8042 output register, IRQ1/IRQ12 dispatch, and foreground input queue.
 
 use super::{interrupt_controller, keyboard, mouse};
-use aunivra_x86_io::{inb, outb};
+use aion_x86_io::{inb, outb};
 use core::{arch::asm, ptr};
 
 const DATA: u16 = 0x60;

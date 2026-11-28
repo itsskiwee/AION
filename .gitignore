@@ -4,3 +4,4 @@
 *.iso
 *.fd
 __pycache__/
+/.vm/

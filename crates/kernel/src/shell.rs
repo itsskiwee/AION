@@ -84,7 +84,7 @@ impl Shell {
             let path = core::str::from_utf8(&self.cwd[..self.cwd_length]).unwrap_or("/");
             graphics::print(format_args!("{}\n", path));
         } else if command.eq_ignore_ascii_case(b"version") || command.eq_ignore_ascii_case(b"ver") {
-            graphics::print(format_args!("Aunivra OS x86 shell\n"));
+            graphics::print(format_args!("AION OS x86 shell\n"));
         } else if command.eq_ignore_ascii_case(b"uptime") {
             let seconds = crate::timer::ticks() / crate::timer::TICKS_PER_SECOND;
             graphics::print(format_args!(
@@ -318,7 +318,7 @@ impl Shell {
 
     #[cfg(target_arch = "x86_64")]
     fn run_program(&self, argument: Option<&[u8]>, kernel_root: u64) {
-        let default_path = b"/AUNIVRA/INIT.ELF";
+        let default_path = b"/AION/INIT.ELF";
         let path = self.command_path(Some(argument.unwrap_or(&default_path[..])));
         let Some(path) = path else {
             graphics::print(format_args!("run: invalid path\n"));

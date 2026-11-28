@@ -1,8 +1,8 @@
 #![no_std]
 
-//! Stable, pointer-free data exchanged between Aunivra loaders and kernels.
+//! Stable, pointer-free data exchanged between AION loaders and kernels.
 
-pub const BOOT_INFO_MAGIC: [u8; 8] = *b"AUNIVRA\0";
+pub const BOOT_INFO_MAGIC: [u8; 8] = *b"AIONBOOT";
 pub const BOOT_INFO_VERSION: u32 = 2;
 
 /// Framebuffer pixel layouts understood by the kernel console.

@@ -1,4 +1,4 @@
-use aunivra_boot_protocol::{MemoryRegion, MemoryType};
+use aion_boot_protocol::{MemoryRegion, MemoryType};
 
 use crate::firmware_mapping::Window;
 

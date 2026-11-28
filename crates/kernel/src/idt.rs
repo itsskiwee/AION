@@ -162,9 +162,9 @@ extern "C" fn kernel_exception(frame: *const usize) -> ! {
     }
 
     super::serial_write(if vector >= 32 && vector != 256 {
-        "AUNIVRA: UNEXPECTED_IRQ vector=0x"
+        "AION: UNEXPECTED_IRQ vector=0x"
     } else {
-        "AUNIVRA: EXCEPTION vector=0x"
+        "AION: EXCEPTION vector=0x"
     });
     super::serial_hex(vector as u64);
     super::serial_write(" error=0x");

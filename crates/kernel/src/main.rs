@@ -1,8 +1,8 @@
 #![no_std]
 #![no_main]
 
-use aunivra_boot_protocol::{BootInfo, MemoryRegion, MemoryType};
-use aunivra_x86_io::{serial_byte, serial_init};
+use aion_boot_protocol::{BootInfo, MemoryRegion, MemoryType};
+use aion_x86_io::{serial_byte, serial_init};
 use core::{fmt::Write, panic::PanicInfo};
 
 mod acpi;
@@ -28,18 +28,18 @@ static mut PAGE_ALLOCATOR: page_allocator::PageAllocator = page_allocator::PageA
 #[unsafe(no_mangle)]
 extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     serial_init();
-    serial_line("AUNIVRA: KERNEL_ENTRY");
+    serial_line("AION: KERNEL_ENTRY");
     idt::install();
-    serial_line("AUNIVRA: IDT_READY");
+    serial_line("AION: IDT_READY");
     // SAFETY: the loader passes a pointer to a live, initialized BootInfo page.
     let info = unsafe { &*boot_info };
-    if info.magic == aunivra_boot_protocol::BOOT_INFO_MAGIC
-        && info.version == aunivra_boot_protocol::BOOT_INFO_VERSION
+    if info.magic == aion_boot_protocol::BOOT_INFO_MAGIC
+        && info.version == aion_boot_protocol::BOOT_INFO_VERSION
         && info.structure_size as usize == core::mem::size_of::<BootInfo>()
     {
-        serial_line("AUNIVRA: BOOT_INFO_OK");
+        serial_line("AION: BOOT_INFO_OK");
     } else {
-        serial_line("AUNIVRA: BOOT_INFO_INVALID");
+        serial_line("AION: BOOT_INFO_INVALID");
         halt();
     }
     if cfg!(feature = "test-panic") {
@@ -51,12 +51,12 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     #[cfg(feature = "test-allocator")]
     {
         if let Err(stage) = page_allocator::self_test() {
-            serial_write("AUNIVRA: PAGE_ALLOCATOR_TEST_FAILED stage=0x");
+            serial_write("AION: PAGE_ALLOCATOR_TEST_FAILED stage=0x");
             serial_hex(stage as u64);
             serial_write("\n");
             panic!("physical page allocator fixture failed");
         }
-        serial_line("AUNIVRA: PAGE_ALLOCATOR_TESTS_OK");
+        serial_line("AION: PAGE_ALLOCATOR_TESTS_OK");
     }
     let memory_map = info.memory_map_physical as *const MemoryRegion;
     // SAFETY: the map was validated and is identity mapped until the kernel
@@ -69,7 +69,7 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     if allocator.initialize(regions).is_err() {
         panic!("physical page allocator initialization failed");
     }
-    serial_write("AUNIVRA: PAGE_ALLOCATOR_READY usable=0x");
+    serial_write("AION: PAGE_ALLOCATOR_READY usable=0x");
     serial_hex(allocator.free_bytes());
     serial_write(" reclaimable=0x");
     serial_hex(allocator.reclaimable_bytes());
@@ -83,18 +83,18 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     let framebuffer_format = info.framebuffer_format;
     let graphics_enabled = graphics::initialize(info, root_physical, allocator);
     if graphics_enabled {
-        serial_line("AUNIVRA: FRAMEBUFFER_READY");
+        serial_line("AION: FRAMEBUFFER_READY");
         if !graphics::pixel_format_self_check() {
             panic!("framebuffer pixel-format self-check failed");
         }
-        serial_line("AUNIVRA: GRAPHICS_FORMATS_OK");
+        serial_line("AION: GRAPHICS_FORMATS_OK");
         #[cfg(feature = "test-graphics")]
         if !graphics::draw_graphics_fixture() {
             panic!("framebuffer primitive fixture failed");
         }
         #[cfg(feature = "test-graphics")]
-        serial_line("AUNIVRA: GRAPHICS_PRIMITIVES_OK");
-        serial_write("AUNIVRA: GRAPHICS_MEMORY buffer=0x");
+        serial_line("AION: GRAPHICS_PRIMITIVES_OK");
+        serial_write("AION: GRAPHICS_MEMORY buffer=0x");
         serial_hex(graphics::back_buffer_bytes());
         serial_write(" pages=0x");
         serial_hex(graphics::back_buffer_bytes() / 4096);
@@ -112,16 +112,16 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
         serial_hex(allocator.allocated_bytes());
         serial_write("\n");
     } else {
-        serial_line("AUNIVRA: FRAMEBUFFER_UNAVAILABLE");
+        serial_line("AION: FRAMEBUFFER_UNAVAILABLE");
     }
     #[cfg(target_arch = "x86_64")]
     let user_image = boot_files::load_init(info);
     #[cfg(target_arch = "x86_64")]
     let user_ready = if let Some(user_image) = user_image {
-        serial_line("AUNIVRA: USER_FILE_LOADED");
+        serial_line("AION: USER_FILE_LOADED");
         user_process::prepare_init(user_image, root_physical)
     } else {
-        serial_line("AUNIVRA: USER_FILE_UNAVAILABLE");
+        serial_line("AION: USER_FILE_UNAVAILABLE");
         false
     };
     let apic = if info.acpi_rsdp_physical != 0 {
@@ -151,7 +151,7 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     if allocator.free_page(page) != Err(page_allocator::Error::InvalidPage) {
         panic!("physical page double-free was accepted");
     }
-    serial_write("AUNIVRA: MEMORY_AFTER_TEARDOWN page_tables=0x");
+    serial_write("AION: MEMORY_AFTER_TEARDOWN page_tables=0x");
     serial_hex(active_tables);
     serial_write(" image_stack_tables=0x");
     serial_hex(kernel_bytes + stack_bytes + active_tables);
@@ -167,7 +167,7 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     serial_write(" free=0x");
     serial_hex(allocator.free_bytes());
     serial_write("\n");
-    serial_line("AUNIVRA: IDENTITY_MAP_REMOVED");
+    serial_line("AION: IDENTITY_MAP_REMOVED");
     if cfg!(feature = "test-double-fault") {
         // The first push faults below 0x1000, where the low mapping has been
         // removed. Delivering #PF then faults while stacking its frame.
@@ -198,10 +198,10 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     let use_apic =
         apic.is_some_and(|(mut window, madt)| interrupt_controller::initialize(&mut window, &madt));
     if use_apic {
-        serial_line("AUNIVRA: INTERRUPT_CONTROLLER=APIC");
+        serial_line("AION: INTERRUPT_CONTROLLER=APIC");
     } else {
         pic::initialize();
-        serial_line("AUNIVRA: INTERRUPT_CONTROLLER=PIC");
+        serial_line("AION: INTERRUPT_CONTROLLER=PIC");
     }
     if cfg!(feature = "test-unexpected-irq") {
         // Vector 0x23 is deliberately not assigned to a device. Exercise the
@@ -224,31 +224,31 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
                 core::arch::asm!("int 0x27", "int 0x2f");
             }
         }
-        serial_line("AUNIVRA: SPURIOUS_IRQ_RETURNED");
+        serial_line("AION: SPURIOUS_IRQ_RETURNED");
     }
     timer::initialize();
     let devices = input::initialize();
     serial_line(if devices.mouse {
-        "AUNIVRA: MOUSE_READY"
+        "AION: MOUSE_READY"
     } else {
-        "AUNIVRA: MOUSE_UNAVAILABLE"
+        "AION: MOUSE_UNAVAILABLE"
     });
     if devices.keyboard {
-        serial_line("AUNIVRA: KEYBOARD_READY");
+        serial_line("AION: KEYBOARD_READY");
         graphics::print(format_args!(
             "Keyboard: PS/2, US layout. Type help for commands.\n"
         ));
     } else {
-        serial_line("AUNIVRA: KEYBOARD_UNAVAILABLE");
+        serial_line("AION: KEYBOARD_UNAVAILABLE");
         graphics::print(format_args!("Keyboard: PS/2 unavailable.\n"));
     }
     if !devices.mouse && !devices.keyboard {
-        serial_line("AUNIVRA: IDLE");
+        serial_line("AION: IDLE");
     }
     #[cfg(target_arch = "x86_64")]
     if user_ready {
         if !user_process::enter_init(root_physical) {
-            serial_line("AUNIVRA: USER_PROCESS_FAILED");
+            serial_line("AION: USER_PROCESS_FAILED");
         }
         if user_process::take_interrupted() {
             graphics::print(format_args!("^C: process interrupted\n"));
@@ -265,30 +265,30 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
             Ok(Some(input::Event::Pointer(event))) => {
                 let _ = writeln!(
                     SerialWriter,
-                    "AUNIVRA: POINTER dx={} dy={} buttons={}",
+                    "AION: POINTER dx={} dy={} buttons={}",
                     event.dx, event.dy, event.buttons
                 );
             }
             Ok(_) => {}
             Err(error) => serial_line(match error {
                 input::Error::ControllerLost => {
-                    serial_line("AUNIVRA: KEYBOARD_CONTROLLER_LOST");
+                    serial_line("AION: KEYBOARD_CONTROLLER_LOST");
                     graphics::print(format_args!("Keyboard: controller unavailable.\n"));
-                    "AUNIVRA: INPUT_DEGRADED"
+                    "AION: INPUT_DEGRADED"
                 }
-                input::Error::KeyboardData => "AUNIVRA: KEYBOARD_DATA_ERROR",
-                input::Error::MouseData => "AUNIVRA: MOUSE_DATA_ERROR",
-                input::Error::KeyboardOverflow => "AUNIVRA: KEYBOARD_QUEUE_OVERFLOW",
-                input::Error::MouseOverflow => "AUNIVRA: MOUSE_QUEUE_OVERFLOW",
+                input::Error::KeyboardData => "AION: KEYBOARD_DATA_ERROR",
+                input::Error::MouseData => "AION: MOUSE_DATA_ERROR",
+                input::Error::KeyboardOverflow => "AION: KEYBOARD_QUEUE_OVERFLOW",
+                input::Error::MouseOverflow => "AION: MOUSE_QUEUE_OVERFLOW",
             }),
         }
         let ticks = timer::ticks();
         if ticks != reported_ticks {
             if reported_ticks == 0 && ticks != 0 {
-                serial_line("AUNIVRA: TIMER_TICK");
+                serial_line("AION: TIMER_TICK");
             }
             if ticks / timer::TICKS_PER_SECOND > reported_ticks / timer::TICKS_PER_SECOND {
-                serial_line("AUNIVRA: TIMER_ALIVE");
+                serial_line("AION: TIMER_ALIVE");
             }
             reported_ticks = ticks;
         }
@@ -298,7 +298,7 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
 fn report_memory_map(info: &BootInfo) -> bool {
     const MAX_REGIONS: u64 = 4096;
     if info.memory_map_count == 0 || info.memory_map_count > MAX_REGIONS {
-        serial_line("AUNIVRA: MMAP_INVALID");
+        serial_line("AION: MMAP_INVALID");
         return false;
     }
     #[cfg(target_arch = "x86")]
@@ -310,7 +310,7 @@ fn report_memory_map(info: &BootInfo) -> bool {
         if info.memory_map_physical >= IDENTITY_LIMIT
             || map_bytes > IDENTITY_LIMIT - info.memory_map_physical
         {
-            serial_line("AUNIVRA: MMAP_ADDRESS_UNSUPPORTED");
+            serial_line("AION: MMAP_ADDRESS_UNSUPPORTED");
             return false;
         }
     }
@@ -322,11 +322,11 @@ fn report_memory_map(info: &BootInfo) -> bool {
         || info.boot_info_bytes == 0
         || minimum_map_bytes.is_none_or(|minimum| info.memory_map_bytes < minimum)
     {
-        serial_line("AUNIVRA: MEMORY_ACCOUNTING_INVALID");
+        serial_line("AION: MEMORY_ACCOUNTING_INVALID");
         return false;
     }
     let regions = info.memory_map_physical as *const MemoryRegion;
-    serial_write("AUNIVRA: MMAP_COUNT=0x");
+    serial_write("AION: MMAP_COUNT=0x");
     serial_hex(info.memory_map_count);
     serial_write("\n");
 
@@ -341,23 +341,23 @@ fn report_memory_map(info: &BootInfo) -> bool {
         // SAFETY: loader supplies an identity-mapped array with this count.
         let region = unsafe { &*regions.add(index) };
         let Some(region_end) = region.physical_base.checked_add(region.length) else {
-            serial_line("AUNIVRA: MMAP_INVALID_RANGE");
+            serial_line("AION: MMAP_INVALID_RANGE");
             return false;
         };
         if region.length == 0 {
-            serial_line("AUNIVRA: MMAP_INVALID_RANGE");
+            serial_line("AION: MMAP_INVALID_RANGE");
             return false;
         }
         if let Some((previous_end, previous_kind, previous_attributes)) = previous {
             if region.physical_base < previous_end {
-                serial_line("AUNIVRA: MMAP_OVERLAP");
+                serial_line("AION: MMAP_OVERLAP");
                 return false;
             }
             if region.physical_base == previous_end
                 && region.kind == previous_kind
                 && region.attributes == previous_attributes
             {
-                serial_line("AUNIVRA: MMAP_NOT_COALESCED");
+                serial_line("AION: MMAP_NOT_COALESCED");
                 return false;
             }
         }
@@ -377,18 +377,18 @@ fn report_memory_map(info: &BootInfo) -> bool {
                 None
             }
             _ => {
-                serial_line("AUNIVRA: MMAP_UNKNOWN_TYPE");
+                serial_line("AION: MMAP_UNKNOWN_TYPE");
                 return false;
             }
         };
         if let Some(total) = total {
             let Some(sum) = total.checked_add(region.length) else {
-                serial_line("AUNIVRA: MMAP_TOTAL_OVERFLOW");
+                serial_line("AION: MMAP_TOTAL_OVERFLOW");
                 return false;
             };
             *total = sum;
         }
-        serial_write("AUNIVRA: MMAP base=0x");
+        serial_write("AION: MMAP base=0x");
         serial_hex(region.physical_base);
         serial_write(" len=0x");
         serial_hex(region.length);
@@ -396,7 +396,7 @@ fn report_memory_map(info: &BootInfo) -> bool {
         serial_hex(region.kind as u64);
         serial_write("\n");
     }
-    serial_write("AUNIVRA: MMAP_TOTAL usable=0x");
+    serial_write("AION: MMAP_TOTAL usable=0x");
     serial_hex(usable);
     serial_write(" reserved=0x");
     serial_hex(reserved);
@@ -419,7 +419,7 @@ fn report_memory_map(info: &BootInfo) -> bool {
         .and_then(|total| total.checked_add(info.boot_info_bytes))
         .and_then(|total| total.checked_add(info.memory_map_bytes))
     else {
-        serial_line("AUNIVRA: MMAP_TOTAL_OVERFLOW");
+        serial_line("AION: MMAP_TOTAL_OVERFLOW");
         return false;
     };
     serial_hex(owned);
@@ -439,7 +439,7 @@ fn validate_paging_root(root_physical: u64) {
         }
     };
     if root_physical == 0 || root_physical & 0xfff != 0 || root_out_of_range {
-        serial_line("AUNIVRA: PAGING_ROOT_INVALID");
+        serial_line("AION: PAGING_ROOT_INVALID");
         halt();
     }
 }
@@ -534,7 +534,7 @@ impl core::fmt::Write for SerialWriter {
 
 #[panic_handler]
 fn panic(info: &PanicInfo<'_>) -> ! {
-    serial_line("AUNIVRA: PANIC");
+    serial_line("AION: PANIC");
     let _ = write!(SerialWriter, "{}", info.message());
     if let Some(location) = info.location() {
         let _ = write!(SerialWriter, " at {}:{}", location.file(), location.line());

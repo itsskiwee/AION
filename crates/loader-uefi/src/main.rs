@@ -3,11 +3,9 @@
 
 extern crate alloc;
 
+use aion_boot_protocol::{BootInfo, FramebufferFormat, MemoryRegion, MemoryType as AionMemoryType};
+use aion_x86_io::{serial_byte, serial_init};
 use alloc::vec::Vec;
-use aunivra_boot_protocol::{
-    BootInfo, FramebufferFormat, MemoryRegion, MemoryType as AunivraMemoryType,
-};
-use aunivra_x86_io::{serial_byte, serial_init};
 use core::{mem::size_of, ptr::NonNull};
 use uefi::prelude::*;
 use uefi::proto::console::gop::{GraphicsOutput, PixelFormat};
@@ -132,8 +130,8 @@ fn main() -> Status {
     }
 
     serial_init();
-    uefi::println!("AUNIVRA: LOADER_START");
-    serial_line("AUNIVRA: LOADER_START");
+    uefi::println!("AION: LOADER_START");
+    serial_line("AION: LOADER_START");
     // SAFETY: this is the UEFI image entry point and all firmware calls happen
     // before the explicit ExitBootServices transition below.
     unsafe { boot_kernel() }
@@ -154,15 +152,15 @@ unsafe fn boot_kernel() -> Status {
     });
     let framebuffer = configure_framebuffer();
     if framebuffer.is_some() {
-        serial_line("AUNIVRA: GOP_READY");
+        serial_line("AION: GOP_READY");
     } else {
-        serial_line("AUNIVRA: GOP_UNAVAILABLE");
+        serial_line("AION: GOP_UNAVAILABLE");
     }
     let kernel = match read_kernel() {
         Ok(bytes) => bytes,
         Err((code, status)) => return loader_error(code, status),
     };
-    uefi::println!("AUNIVRA: KERNEL_FILE_OK");
+    uefi::println!("AION: KERNEL_FILE_OK");
     let user_image = match read_user_init() {
         Ok(image) => image,
         Err((code, status)) => return loader_error(code, status),
@@ -352,7 +350,7 @@ unsafe fn boot_kernel() -> Status {
     drop(segments);
     // The chosen mode is now part of the successful handoff.
     unsafe { core::ptr::addr_of_mut!(GOP_MODE_CHANGED).write(false) };
-    uefi::println!("AUNIVRA: EXIT_BOOT_SERVICES");
+    uefi::println!("AION: EXIT_BOOT_SERVICES");
     // SAFETY: this helper retries a stale map key and returns the final map.
     let memory_map = unsafe { uefi::boot::exit_boot_services(None) };
 
@@ -393,7 +391,7 @@ unsafe fn boot_kernel() -> Status {
     // when the kernel clears PML4[0].
     mark_active_page_tables(regions, &mut count, root);
 
-    use AunivraMemoryType as Kind;
+    use AionMemoryType as Kind;
     for (base, length, kind) in [
         (0, 0x10_0000, Kind::Reserved),
         (
@@ -464,7 +462,7 @@ unsafe fn boot_kernel() -> Status {
         });
     }
 
-    serial_line("AUNIVRA: MMAP_READY");
+    serial_line("AION: MMAP_READY");
     // SAFETY: after CR3 the routine fetches on its identity-mapped text
     // page and uses only registers and the retained kernel stack.
     unsafe {
@@ -906,25 +904,25 @@ fn enable_nx() -> bool {
     }
 }
 
-fn map_memory_type(kind: uefi::boot::MemoryType) -> AunivraMemoryType {
+fn map_memory_type(kind: uefi::boot::MemoryType) -> AionMemoryType {
     use uefi::boot::MemoryType as U;
     if kind == U::CONVENTIONAL {
-        AunivraMemoryType::Usable
+        AionMemoryType::Usable
     } else if kind == U::ACPI_RECLAIM {
-        AunivraMemoryType::AcpiReclaimable
+        AionMemoryType::AcpiReclaimable
     } else if kind == U::ACPI_NON_VOLATILE {
-        AunivraMemoryType::AcpiNvs
+        AionMemoryType::AcpiNvs
     } else if kind == U::UNUSABLE {
-        AunivraMemoryType::BadMemory
+        AionMemoryType::BadMemory
     } else if kind == U::LOADER_CODE
         || kind == U::LOADER_DATA
         || kind == U::BOOT_SERVICES_CODE
         || kind == U::BOOT_SERVICES_DATA
     {
-        AunivraMemoryType::LoaderReclaimable
+        AionMemoryType::LoaderReclaimable
     } else {
         // Keep loader data, runtime memory, MMIO, and unknown types reserved.
-        AunivraMemoryType::Reserved
+        AionMemoryType::Reserved
     }
 }
 
@@ -934,7 +932,7 @@ fn mark_active_page_tables(regions: &mut [MemoryRegion], count: &mut usize, root
         *count,
         root.as_ptr() as u64,
         PAGE_SIZE,
-        AunivraMemoryType::Reserved,
+        AionMemoryType::Reserved,
     );
     // Preserve all table pages reachable from high-half mappings. PML4[0]
     // only contains the temporary identity map and is reclaimed at teardown.
@@ -953,7 +951,7 @@ fn mark_table_tree(regions: &mut [MemoryRegion], count: &mut usize, physical: u6
         *count,
         physical,
         PAGE_SIZE,
-        AunivraMemoryType::Reserved,
+        AionMemoryType::Reserved,
     );
     if level == 1 {
         return;
@@ -972,7 +970,7 @@ fn override_region(
     mut count: usize,
     base: u64,
     length: u64,
-    kind: AunivraMemoryType,
+    kind: AionMemoryType,
 ) -> usize {
     let Some(end) = base.checked_add(length) else {
         map_error("MMAP_RANGE");
@@ -1054,7 +1052,7 @@ fn read_kernel() -> Result<Vec<u8>, (&'static str, Status)> {
     let mut root = volume.open_volume().map_err(io)?;
     let file = root
         .open(
-            cstr16!("\\AUNIVRA\\KERNEL64.ELF"),
+            cstr16!("\\AION\\KERNEL64.ELF"),
             FileMode::Read,
             FileAttribute::empty(),
         )
@@ -1095,7 +1093,7 @@ fn read_user_init() -> Result<Option<Vec<u8>>, (&'static str, Status)> {
         .map_err(|error| ("USER_IMAGE_VOLUME", error.status()))?;
     let mut root = volume.open_volume().map_err(io)?;
     let file = match root.open(
-        cstr16!("\\AUNIVRA\\INIT.ELF"),
+        cstr16!("\\AION\\INIT.ELF"),
         FileMode::Read,
         FileAttribute::empty(),
     ) {
@@ -1140,8 +1138,8 @@ fn u64_at(bytes: &[u8], at: usize) -> Option<u64> {
 fn loader_error(code: &str, status: Status) -> Status {
     restore_gop_mode();
     free_tracked_allocations();
-    uefi::println!("AUNIVRA: LOADER_ERROR code={} status={:?}", code, status);
-    serial_line("AUNIVRA: LOADER_ERROR");
+    uefi::println!("AION: LOADER_ERROR code={} status={:?}", code, status);
+    serial_line("AION: LOADER_ERROR");
     serial_line(code);
     status
 }
@@ -1211,7 +1209,7 @@ fn free_tracked_allocations() {
 }
 
 fn serial_error(code: &str) {
-    serial_line("AUNIVRA: LOADER_ERROR");
+    serial_line("AION: LOADER_ERROR");
     serial_line(code);
 }
 

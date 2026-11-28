@@ -5,8 +5,8 @@
 //! ATA LBA28 PIO, shared by BIOS and the QEMU UEFI disk configuration.
 
 #[cfg(target_arch = "x86_64")]
-use aunivra_boot_protocol::BootInfo;
-use aunivra_x86_io::{inb, inw, outb};
+use aion_boot_protocol::BootInfo;
+use aion_x86_io::{inb, inw, outb};
 
 const SECTOR: usize = 512;
 const ATA_DATA: u16 = 0x1f0;
@@ -436,7 +436,7 @@ pub fn load_init(info: &BootInfo) -> Option<&'static [u8]> {
         }
         return Some(&image[..info.user_image_size as usize]);
     }
-    load_program(b"/AUNIVRA/INIT.ELF").ok()
+    load_program(b"/AION/INIT.ELF").ok()
 }
 
 #[cfg(target_arch = "x86_64")]

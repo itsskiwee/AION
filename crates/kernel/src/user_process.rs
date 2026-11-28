@@ -8,7 +8,7 @@ use crate::{
     emergency_stack, firmware_mapping::Window, page_allocator::PHYSICAL_ADDRESS_LIMIT, serial_hex,
     serial_line, serial_write,
 };
-use aunivra_x86_io::serial_byte;
+use aion_x86_io::serial_byte;
 use core::{
     arch::{asm, global_asm},
     ptr,
@@ -90,12 +90,12 @@ pub fn syscall_interrupt_address() -> usize {
 
 pub fn prepare_init(image: &[u8], kernel_root: u64) -> bool {
     let Some((entry, all_segments, segment_count)) = parse_elf(image) else {
-        serial_line("AUNIVRA: USER_ELF_INVALID");
+        serial_line("AION: USER_ELF_INVALID");
         return false;
     };
     let segments = &all_segments[..segment_count];
     let Some(mut window) = Window::install(kernel_root) else {
-        serial_line("AUNIVRA: USER_SPACE_WINDOW_FAILED");
+        serial_line("AION: USER_SPACE_WINDOW_FAILED");
         return false;
     };
     unsafe {
@@ -117,7 +117,7 @@ pub fn prepare_init(image: &[u8], kernel_root: u64) -> bool {
     let Some(user_root) = make_address_space(kernel_root, segments, image, &mut window) else {
         rollback(kernel_root, &mut window);
         window.remove();
-        serial_line("AUNIVRA: USER_SPACE_CREATE_FAILED");
+        serial_line("AION: USER_SPACE_CREATE_FAILED");
         return false;
     };
     unsafe {
@@ -127,7 +127,7 @@ pub fn prepare_init(image: &[u8], kernel_root: u64) -> bool {
         PROCESS_ENTRY = entry;
     }
     window.remove();
-    serial_line("AUNIVRA: USER_ADDRESS_SPACE_READY");
+    serial_line("AION: USER_ADDRESS_SPACE_READY");
     true
 }
 
@@ -137,7 +137,7 @@ pub fn enter_init(kernel_root: u64) -> bool {
     if user_root == 0 || entry == 0 {
         return false;
     }
-    serial_line("AUNIVRA: USER_PROCESS_ENTER");
+    serial_line("AION: USER_PROCESS_ENTER");
     let kernel_stack_top = unsafe {
         (&raw mut PROCESS_KERNEL_STACK)
             .cast::<u8>()
@@ -154,7 +154,7 @@ pub fn enter_init(kernel_root: u64) -> bool {
     // kernel mappings; the TSS points at the dedicated mapped kernel stack.
     unsafe { user_enter(user_root, entry, USER_STACK_TOP as u64 - 16, kernel_root) };
     PROCESS_RUNNING.store(false, Ordering::Release);
-    serial_line("AUNIVRA: USER_PROCESS_RETURNED");
+    serial_line("AION: USER_PROCESS_RETURNED");
     cleanup(kernel_root);
     true
 }
@@ -164,7 +164,7 @@ pub fn enter_init(kernel_root: u64) -> bool {
 pub fn cancel_from_keyboard() {
     if PROCESS_RUNNING.load(Ordering::Acquire) {
         PROCESS_INTERRUPTED.store(true, Ordering::Release);
-        serial_line("AUNIVRA: USER_PROCESS_SIGINT");
+        serial_line("AION: USER_PROCESS_SIGINT");
         return_to_kernel();
     }
 }
@@ -205,15 +205,15 @@ fn make_address_space(
         let mut page = first;
         while page < end {
             let physical = alloc_owned(window).or_else(|| {
-                serial_line("AUNIVRA: USER_DATA_PAGE_ALLOC_FAILED");
+                serial_line("AION: USER_DATA_PAGE_ALLOC_FAILED");
                 None
             })?;
             map_user_page(root, page as usize, physical, segment.flags, window).or_else(|| {
-                serial_line("AUNIVRA: USER_DATA_PAGE_MAP_FAILED");
+                serial_line("AION: USER_DATA_PAGE_MAP_FAILED");
                 None
             })?;
             let target = window.map_ram_page(1, physical).or_else(|| {
-                serial_line("AUNIVRA: USER_DATA_PAGE_ACCESS_FAILED");
+                serial_line("AION: USER_DATA_PAGE_ACCESS_FAILED");
                 None
             })?;
             unsafe {
@@ -428,7 +428,7 @@ pub fn syscall_dispatch(frame: *mut u64) {
     let result = match number {
         0 => {
             let status = unsafe { frame.add(10).read() };
-            serial_write("AUNIVRA: USER_EXIT status=0x");
+            serial_write("AION: USER_EXIT status=0x");
             serial_hex(status);
             serial_write("\n");
             return_to_kernel();
@@ -439,7 +439,7 @@ pub fn syscall_dispatch(frame: *mut u64) {
             if length > 1024 || !valid_user_read(address, length) {
                 u64::MAX
             } else {
-                serial_write("AUNIVRA: USER_OUTPUT ");
+                serial_write("AION: USER_OUTPUT ");
                 for offset in 0..length {
                     let byte = unsafe { ptr::read_volatile((address as *const u8).add(offset)) };
                     serial_byte(byte);
@@ -480,7 +480,7 @@ fn valid_user_read(address: u64, length: usize) -> bool {
 }
 
 pub fn user_exception(vector: u8, error: u64, ip: u64) -> ! {
-    serial_write("AUNIVRA: USER_FAULT vector=0x");
+    serial_write("AION: USER_FAULT vector=0x");
     serial_hex(vector as u64);
     serial_write(" error=0x");
     serial_hex(error);
@@ -502,7 +502,7 @@ fn cleanup(kernel_root: u64) {
     let allocator = unsafe { &mut *ptr::addr_of_mut!(super::PAGE_ALLOCATOR) };
     for &page in owned.iter().take(count) {
         if allocator.free_page(page).is_err() {
-            serial_line("AUNIVRA: USER_PAGE_FREE_FAILED");
+            serial_line("AION: USER_PAGE_FREE_FAILED");
         }
     }
     unsafe {
@@ -514,9 +514,9 @@ fn cleanup(kernel_root: u64) {
     }
     let restored = allocator.allocated_bytes() == unsafe { PROCESS_BASELINE_ALLOCATED };
     serial_line(if restored {
-        "AUNIVRA: USER_MEMORY_RECLAIMED"
+        "AION: USER_MEMORY_RECLAIMED"
     } else {
-        "AUNIVRA: USER_MEMORY_LEAK"
+        "AION: USER_MEMORY_LEAK"
     });
 }
 

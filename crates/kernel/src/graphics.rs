@@ -12,7 +12,7 @@ use crate::{
     page_allocator::{PHYSICAL_ADDRESS_LIMIT, PageAllocator},
     paging,
 };
-use aunivra_boot_protocol::{BootInfo, FramebufferFormat};
+use aion_boot_protocol::{BootInfo, FramebufferFormat};
 use core::fmt::{self, Write};
 use core::ptr;
 
@@ -143,7 +143,7 @@ pub fn initialize(info: &BootInfo, root_physical: u64, allocator: &mut PageAlloc
         "i686"
     };
     print(format_args!(
-        "Aunivra {} ({})\n",
+        "AION {} ({})\n",
         env!("CARGO_PKG_VERSION"),
         arch
     ));

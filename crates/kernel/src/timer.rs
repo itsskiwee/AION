@@ -1,6 +1,6 @@
 //! PIT channel 0 timer using the legacy 8259A IRQ0 path.
 
-use aunivra_x86_io::outb;
+use aion_x86_io::outb;
 
 // IBM PC PIT input clock is approximately 1.193182 MHz; channel 0 mode 3
 // generates a periodic square wave (8254 datasheet, mode-control word).

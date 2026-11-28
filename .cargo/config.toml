@@ -1,0 +1,7 @@
+# Kernel and driver crates build for the bare-metal target. Host crates
+# (tests, tools under host/) use the default host target.
+[target.x86_64-unknown-none]
+rustflags = ["-C", "relocation-model=static"]
+
+[alias]
+xtask = "run --quiet --manifest-path host/Cargo.toml -p xtask --"
