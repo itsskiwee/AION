@@ -279,6 +279,7 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
         serial_line("AION: SPURIOUS_IRQ_RETURNED");
     }
     hal::init();
+    platform::init_wall_clock();
     pci::init();
     hal::self_test();
     let com2 = aion_x86_io::com2_init();

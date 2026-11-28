@@ -53,6 +53,8 @@ static mut POWER: PowerInfo = PowerInfo {
     },
     reset_value: 0,
 };
+static mut CLOCK_BASE: Option<WallClock> = None;
+static mut CLOCK_BASE_NS: u64 = 0;
 
 pub fn init(info: &BootInfo) {
     let power = discover_power(info.acpi_rsdp_physical).unwrap_or_default();
@@ -66,7 +68,7 @@ pub fn init(info: &BootInfo) {
         format_args!(
             "AION: PLATFORM_READY acpi_s5={} rtc={}\n",
             u8::from(power.pm1a.address != 0),
-            u8::from(wall_clock().is_some())
+            u8::from(read_wall_clock().is_some())
         ),
     );
 }
@@ -101,7 +103,7 @@ pub fn cpu_brand() -> [u8; 48] {
 }
 
 /// Read the CMOS real-time clock, returning its current local wall time.
-pub fn wall_clock() -> Option<WallClock> {
+pub fn read_wall_clock() -> Option<WallClock> {
     for _ in 0..100_000 {
         if cmos_read(0x0a) & 0x80 == 0 {
             break;
@@ -155,6 +157,34 @@ pub fn wall_clock() -> Option<WallClock> {
         minute,
         second,
     })
+}
+
+/// Snapshot the RTC after the monotonic TSC clock has been initialized.
+pub fn init_wall_clock() {
+    let clock = read_wall_clock();
+    unsafe {
+        CLOCK_BASE = clock;
+        CLOCK_BASE_NS = crate::hal::now_ns();
+    }
+}
+
+/// Wall time as (hour, minute, second), advanced from the boot RTC snapshot.
+pub fn wall_clock() -> (u8, u8, u8) {
+    let (base, base_ns) = unsafe { (CLOCK_BASE, CLOCK_BASE_NS) };
+    let Some(base) = base else {
+        return (0, 0, 0);
+    };
+    let elapsed = crate::hal::now_ns().saturating_sub(base_ns) / 1_000_000_000;
+    let seconds = (u64::from(base.hour) * 3600
+        + u64::from(base.minute) * 60
+        + u64::from(base.second)
+        + elapsed)
+        % 86_400;
+    (
+        (seconds / 3600) as u8,
+        ((seconds / 60) % 60) as u8,
+        (seconds % 60) as u8,
+    )
 }
 
 /// Request ACPI S5 and halt if firmware does not power the machine off.
