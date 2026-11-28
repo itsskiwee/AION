@@ -3,4 +3,4 @@ Done: UI-01 merged (`9e9cb1d`); UI-02 font atlas, text draw, wrap and ellipsis; 
 Doing: live telemetry integration as G3/G4/G5 services publish their device/channel status notifications; Monitor currently shows the latest received status values and safe unavailable defaults.
 Next: connect concrete NIC identity/counters, audio device state, STT latency/memory and MCP_READY token events as those service contracts land; WHPX visual/performance pass. Static layers are still rasterized into the scene during card animation; the current cache avoids unchanged framebuffer writes but is not yet an orb-only raster cache.
 Blocked/Needs: device telemetry event producers are still stubs in the shared tree. The UI consumes matching `Event::Notify` messages and `Event::Net`/`MicLevel` now.
-Merged to main: UI-01 `9e9cb1d`; atlas/snapshot `ee26408`; UI scene text `3c7b446`; toast `fd8a21a`; UI-05/06/07/08 `a15d13e`.
+Merged to main: UI-01 `9e9cb1d`; atlas/snapshot `ee26408`; UI scene text `3c7b446`; toast `fd8a21a`; UI-05/06/07/08 `a15d13e`; UI-07 completion-card fix `4bc6dc2`.
