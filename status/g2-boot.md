@@ -45,14 +45,16 @@ Done:
 - `cargo xtask build` creates `build/data.img` as a 64 MiB MBR image; repeated builds preserve a correctly sized image.
 
 Doing:
-- G1 desktop service integration; runtime virtio/FAT32 write and reboot-persistence smoke test awaits the app service.
+- Runtime virtio/FAT32 write and reboot-persistence smoke test awaits a successful headless boot on the rebased main.
 
 Next:
 - Run Files → `/DATA` → edit/save → reboot/persistence on QEMU after G1's desktop service can open apps.
 - Review any integration fixes and update the snapshots if the UI changes.
 
 Needs:
-- G1: wire the new desktop app registry and `KernelHost` into the running desktop service so Files and Text Editor can be opened; `desktop/mod.rs` and service integration are G1-owned.
-- G1: call `desktop::fs::init()` during desktop startup to initialize and mount `/DATA` and log `AION: DISK_READY sectors=...` before Files is opened.
+- G3: `cargo xtask test --accel tcg --headless --timeout 60 --no-audio --nic none` currently double-faults at `aion_kernel::svc::net::create` (fault IP `0xffffffff8000b018`) before the first `SVC_READY net`. The symbolized frame probes 0x13000 bytes of stack; reduce `net::create()` stack usage so boot reaches service startup.
+- G1: optionally call `desktop::fs::init()` during desktop startup to mount `/DATA` and emit `AION: DISK_READY sectors=...` before the user opens Files. Lazy initialization already occurs on Files' first root listing.
+
+Integration update: the rebased main includes G1's `svc/desktop.rs` app registry and `KernelHost` path, so Files and Text Editor are registered with the WM.
 
 Snapshots: `build/ui-snapshots/files.png`, `build/ui-snapshots/editor.png`.
