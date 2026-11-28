@@ -5,7 +5,7 @@ use aion_audio::{
     hda::HdaController,
 };
 use aion_hal::{AudioDevice, Hal, Pci};
-use alloc::{boxed::Box, vec::Vec};
+use alloc::{boxed::Box, format, string::String, vec::Vec};
 use core::fmt::Write;
 use core::sync::atomic::{AtomicU8, Ordering};
 
@@ -31,28 +31,42 @@ pub fn play_earcon(kind: Earcon) {
 pub fn create() -> Option<Box<dyn Service>> {
     let hal: &'static dyn Hal = crate::hal::get();
     let pci: &'static dyn Pci = crate::pci::get();
-    let mut controller = HdaController::probe(pci, hal)?;
-    if controller.codecs.is_empty() || !controller.start_duplex() {
-        return None;
+    let mut controller = HdaController::probe(pci, hal);
+    if let Some(ctl) = controller.as_mut() {
+        if ctl.codecs.is_empty() || !ctl.start_duplex() {
+            controller = None;
+        }
     }
-    let codec = controller.codecs[0];
+    let audio_status = if controller.is_some() {
+        pci.devices()
+            .iter()
+            .find(|d| d.class == 0x04 && d.subclass == 0x03 && d.prog_if == 0)
+            .map(|d| format!("HDA {:04x}:{:04x} out+in", d.vendor, d.device))
+            .unwrap_or_else(|| "HDA out+in".into())
+    } else {
+        "no device".into()
+    };
     let mut log = crate::SerialWriter;
-    let _ = writeln!(
-        log,
-        "AION: HDA codec={:04x}:{:04x} afg={} out=dac:{:?},pin:{:?} in=adc:{:?},pin:{:?}",
-        (codec.vendor_id >> 16) as u16,
-        codec.vendor_id as u16,
-        codec.route.afg,
-        codec.route.output_dac,
-        codec.route.output_pin,
-        codec.route.input_adc,
-        codec.route.input_pin
-    );
-    let chime = dsp::earcon(Earcon::Listen);
-    let _ = controller.queue_boot_chime(&chime);
-    let _ = writeln!(log, "AION: AUDIO_READY");
+    if let Some(ctl) = controller.as_mut() {
+        let codec = ctl.codecs[0];
+        let _ = writeln!(
+            log,
+            "AION: HDA codec={:04x}:{:04x} afg={} out=dac:{:?},pin:{:?} in=adc:{:?},pin:{:?}",
+            (codec.vendor_id >> 16) as u16,
+            codec.vendor_id as u16,
+            codec.route.afg,
+            codec.route.output_dac,
+            codec.route.output_pin,
+            codec.route.input_adc,
+            codec.route.input_pin
+        );
+        let chime = dsp::earcon(Earcon::Listen);
+        let _ = ctl.queue_boot_chime(&chime);
+        let _ = writeln!(log, "AION: AUDIO_READY");
+    }
     Some(Box::new(AudioService {
         controller,
+        audio_status,
         resampler: Resampler::new(48_000, 16_000),
         vad: Vad::new(16_000),
         capture: [0u8; 1920],
@@ -62,7 +76,8 @@ pub fn create() -> Option<Box<dyn Service>> {
         pending_capture: Vec::with_capacity(960),
         device_capture: Vec::with_capacity(32_000),
         volume: VOLUME.load(Ordering::Relaxed),
-        last_level_ns: 0,
+        next_level_ns: 0,
+        last_level: 0,
         last_rms_log_ns: 0,
         listening: false,
         status_reported: false,
@@ -70,7 +85,8 @@ pub fn create() -> Option<Box<dyn Service>> {
 }
 
 struct AudioService {
-    controller: HdaController,
+    controller: Option<HdaController>,
+    audio_status: String,
     resampler: Resampler,
     vad: Vad,
     capture: [u8; 1920],
@@ -80,7 +96,8 @@ struct AudioService {
     pending_capture: Vec<i16>,
     device_capture: Vec<i16>,
     volume: u8,
-    last_level_ns: u64,
+    next_level_ns: u64,
+    last_level: u8,
     last_rms_log_ns: u64,
     listening: bool,
     status_reported: bool,
@@ -92,10 +109,11 @@ impl Service for AudioService {
     }
     fn poll(&mut self, now_ns: u64, bus: &mut dyn EventBus) {
         if !self.status_reported {
-            bus.publish(Event::Notify {
-                title: "AUDIO".into(),
-                body: "HDA capture and playback ready".into(),
+            bus.publish(Event::Status {
+                key: "audio",
+                value: self.audio_status.clone(),
             });
+            bus.publish(Event::MicLevel(0));
             self.status_reported = true;
         }
         let volume = VOLUME.load(Ordering::Relaxed);
@@ -113,10 +131,20 @@ impl Service for AudioService {
             let pcm = dsp::earcon(kind);
             let mut scaled = Vec::with_capacity(pcm.len());
             dsp::mix(&pcm, self.volume, &mut scaled);
-            let _ = self.controller.queue_boot_chime(&scaled);
+            if let Some(controller) = self.controller.as_mut() {
+                let _ = controller.queue_boot_chime(&scaled);
+            }
         }
-        let n = self.controller.read_capture_bytes(&mut self.capture);
+        let n = self
+            .controller
+            .as_mut()
+            .map_or(0, |c| c.read_capture_bytes(&mut self.capture));
         if n == 0 {
+            if self.controller.is_none() && self.last_level != 0 && now_ns >= self.next_level_ns {
+                self.last_level = 0;
+                bus.publish(Event::MicLevel(0));
+                self.next_level_ns = now_ns.saturating_add(100_000_000);
+            }
             return;
         }
         let samples =
@@ -135,9 +163,12 @@ impl Service for AudioService {
             self.frame.extend(self.pending_capture.drain(..320));
             let (rms, vad_event, utterance) = self.vad.process(&self.frame);
             let level = (rms / 160.0).min(100.0) as u8;
-            if now_ns.saturating_sub(self.last_level_ns) >= 50_000_000 {
-                bus.publish(Event::MicLevel(level));
-                self.last_level_ns = now_ns;
+            if now_ns >= self.next_level_ns {
+                self.next_level_ns = now_ns.saturating_add(100_000_000);
+                if level.abs_diff(self.last_level) >= 3 {
+                    bus.publish(Event::MicLevel(level));
+                    self.last_level = level;
+                }
             }
             if rms > 180.0 && now_ns.saturating_sub(self.last_rms_log_ns) >= 1_000_000_000 {
                 let mut log = crate::SerialWriter;
@@ -151,17 +182,39 @@ impl Service for AudioService {
             if let Some(pcm) = utterance {
                 bus.publish(Event::Utterance(pcm));
                 self.listening = false;
-                bus.publish(Event::Listening(ListenState::Idle));
+                bus.publish(Event::Listening(ListenState::Thinking));
             }
+        }
+    }
+
+    fn on_event(&mut self, event: &Event, _bus: &mut dyn EventBus) {
+        let kind = match event {
+            Event::Listening(ListenState::Listening) => Some(Earcon::Listen),
+            Event::ToolFinished { result, .. } => Some(
+                if matches!(result.card, Some(aion_abi::Card::Confirm { .. })) {
+                    Earcon::Confirm
+                } else if result.ok {
+                    Earcon::Success
+                } else {
+                    Earcon::Error
+                },
+            ),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            play_earcon(kind);
         }
     }
 }
 
 impl AudioDevice for AudioService {
     fn start_capture(&mut self) -> bool {
-        true
+        self.controller.is_some()
     }
     fn read_capture(&mut self, out: &mut [i16]) -> usize {
+        if self.controller.is_none() {
+            return 0;
+        }
         let n = out.len().min(self.device_capture.len());
         out[..n].copy_from_slice(&self.device_capture[..n]);
         self.device_capture.drain(..n);
@@ -170,7 +223,11 @@ impl AudioDevice for AudioService {
     fn play(&mut self, pcm: &[i16]) -> usize {
         let mut scaled = Vec::with_capacity(pcm.len());
         dsp::mix(pcm, self.volume, &mut scaled);
-        if self.controller.queue_boot_chime(&scaled) {
+        if self
+            .controller
+            .as_mut()
+            .is_some_and(|c| c.queue_boot_chime(&scaled))
+        {
             pcm.len()
         } else {
             0

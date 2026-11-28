@@ -113,6 +113,11 @@ pub enum Event {
     },
     /// Mic level 0..=100 for meters.
     MicLevel(u8),
+    /// Runtime status for a named subsystem (audio, stt, net, etc.).
+    Status {
+        key: &'static str,
+        value: String,
+    },
     /// One VAD-segmented utterance, 16 kHz mono.
     Utterance(Vec<i16>),
     ToolStarted(ToolCall),
