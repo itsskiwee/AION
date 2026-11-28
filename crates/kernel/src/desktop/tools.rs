@@ -1,11 +1,17 @@
-//! AION tools for desktop apps (the terminal's `tool` command, Settings).
-//! Owner: G5. Route to the same registry VoiceOS uses.
+//! Desktop access to the same tool registry and handlers used by VoiceOS.
+//! Owner: G5.
 
 use alloc::string::String;
 
-pub fn call_tool(name: &str, _args_json: &str) -> (bool, String) {
-    (
-        false,
-        alloc::format!("{name}: tools are not wired to the desktop yet"),
-    )
+pub fn names() -> alloc::vec::Vec<String> {
+    aion_abi::tools::TOOL_SPECS
+        .iter()
+        .map(|spec| String::from(spec.name))
+        .collect()
+}
+
+pub fn call_tool(name: &str, args_json: &str) -> (bool, String) {
+    match crate::svc::agent::call_desktop_tool(name, args_json) {
+        result => (result.ok, result.text),
+    }
 }

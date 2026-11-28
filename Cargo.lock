@@ -32,6 +32,7 @@ name = "aion-apps-tools"
 version = "0.1.0"
 dependencies = [
  "aion-gui",
+ "libm",
 ]
 
 [[package]]

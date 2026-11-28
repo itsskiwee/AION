@@ -598,3 +598,17 @@ impl aion_abi::Service for AgentService {
         self.tools.publish_pending(bus);
     }
 }
+
+/// Execute a desktop `tool` command through the same handlers used by MCP.
+/// Desktop tools are trusted local calls and therefore bypass confirmation,
+/// matching the VoiceOS source policy.
+pub fn call_desktop_tool(name: &str, args_json: &str) -> aion_abi::ToolResult {
+    let mut tools = AgentTools::new();
+    let call = ToolCall {
+        id: 0,
+        name: name.into(),
+        args_json: args_json.into(),
+        source: aion_abi::Source::VoiceOs,
+    };
+    tools.call(call)
+}
