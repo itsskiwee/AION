@@ -25,11 +25,10 @@ jobs:
           truncate -s 64M aion.img
           mkfs.vfat aion.img
           mcopy -s -i aion.img build/esp/* ::/
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-gnu
       - name: Install Windows cross linker
         run: sudo apt-get install -y gcc-mingw-w64-x86-64
+      - name: Add Windows target to pinned Rust toolchain
+        run: rustup target add --toolchain 1.99.0 x86_64-pc-windows-gnu
       - name: Build VoiceOS bridge for Windows
         run: cargo build --release --manifest-path host/Cargo.toml -p aion-voiceos-bridge --target x86_64-pc-windows-gnu
       - uses: actions/upload-artifact@v4
