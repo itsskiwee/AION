@@ -240,11 +240,10 @@ fn parse_options(args: Vec<String>) -> Result<Options, String> {
             "--accel" => o.accel = Some(value(&mut i, "--accel")?),
             "--headless" => o.headless = true,
             "--timeout" => {
-                o.timeout = Some(
-                    value(&mut i, "--timeout")?
-                        .parse()
-                        .map_err(|_| "invalid --timeout".to_string())?,
-                )
+                let seconds = value(&mut i, "--timeout")?
+                    .parse()
+                    .map_err(|_| "invalid --timeout".to_string())?;
+                o.timeout = (seconds > 0).then_some(seconds);
             }
             "--nic" => o.nic = value(&mut i, "--nic")?,
             "--no-audio" => o.no_audio = true,
