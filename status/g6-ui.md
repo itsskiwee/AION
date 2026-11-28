@@ -4,16 +4,26 @@
 - Rebased `agent/g6-ui` onto current `main` before starting.
 - Added shared `Label`, `Checkbox`, `RadioGroup`, `Slider`, `ListView`, `ScrollBar`, `TabBar`, `GroupBox`, `MenuBar`, and `MessageBox` controls while preserving `Button` and `TextField` constructors and behavior.
 - Added widget input result enums and a combined UI snapshot/interactions test.
+- Merged shared widgets into `main` as `983c817` after `cargo xtask check` passed.
+- Implemented Settings tabs for display color, sound, network, time, VoiceOS, system information and confirmed power actions.
+- Implemented Task Manager applications and performance views, Clock hands/digital time and About system summary.
+- Added snapshots for all apps and a separate Task Manager performance view.
 
 ## Doing
-- Completing widget validation and committing the shared toolkit early for other owners.
+- Rebasing and preparing the system apps for the second merge.
 
 ## Next
-- Implement Settings, Task Manager, Clock and About with host snapshots.
-- Evaluate whether the Activity app can be supported by the current Host contract.
+- Activity remains a stretch item and is not implemented in this pass.
 
 ## Needs
-- None currently. Existing Host methods cover required system app actions and state.
+- G1: provide VoiceOS/COM2 bridge status through `Host::setting("voiceos.status")`; Settings reads this key but the current kernel host does not populate it.
+- G1: expose the current date (or a date string) through `SystemInfo`; Clock can currently show time but only displays “Date unavailable”.
+- G5: wire `desktop::tools::call_tool` to the shared tool registry; Settings calls `speak` for the test chime, but the current kernel stub returns “tools are not wired”.
 
 ## Snapshots
 - `build/ui-snapshots/widgets.png`
+- `build/ui-snapshots/settings.png`
+- `build/ui-snapshots/taskmgr.png`
+- `build/ui-snapshots/clock.png`
+- `build/ui-snapshots/about.png`
+- `build/ui-snapshots/taskmgr-performance.png`

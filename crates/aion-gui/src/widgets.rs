@@ -253,6 +253,7 @@ impl Slider {
 pub struct ListView {
     pub rect: Rect,
     pub columns: Vec<i32>,
+    pub headers: Vec<String>,
     pub rows: Vec<Vec<String>>,
     pub selected: Option<usize>,
     pub offset: usize,
@@ -264,6 +265,9 @@ impl ListView {
         Self {
             rect,
             columns: columns.to_vec(),
+            headers: (0..columns.len())
+                .map(|i| alloc::format!("Column {}", i + 1))
+                .collect(),
             rows: Vec::new(),
             selected: None,
             offset: 0,
@@ -277,6 +281,9 @@ impl ListView {
         if self.selected.is_some_and(|n| n >= self.rows.len()) {
             self.selected = None
         }
+    }
+    pub fn set_headers(&mut self, headers: &[&str]) {
+        self.headers = headers.iter().map(|s| (*s).into()).collect();
     }
     fn visible(&self) -> usize {
         ((self.rect.h - 20).max(0) / self.row_height) as usize
@@ -347,12 +354,7 @@ impl ListView {
         for (i, w) in self.columns.iter().enumerate() {
             p.fill(Rect::new(x, self.rect.y + 2, *w, 18), color::FACE);
             p.bevel(Rect::new(x, self.rect.y + 2, *w, 18), true);
-            let title = self
-                .rows
-                .first()
-                .and_then(|r| r.get(i))
-                .map(String::as_str)
-                .unwrap_or("");
+            let title = self.headers.get(i).map(String::as_str).unwrap_or("");
             p.text(x + 3, self.rect.y + 3, title, color::TEXT);
             x += *w;
         }
@@ -409,6 +411,7 @@ impl ScrollBar {
         if !self.rect.contains(x, y) {
             return WidgetResult::None;
         }
+        let old = self.value;
         if y < self.rect.y + 16 {
             self.value = self.value.saturating_sub(1)
         } else if y >= self.rect.y + self.rect.h - 16 {
@@ -423,7 +426,26 @@ impl ScrollBar {
                 self.value = (self.value + 1).min(self.max)
             }
         }
-        WidgetResult::Changed
+        if old != self.value {
+            WidgetResult::Changed
+        } else {
+            WidgetResult::None
+        }
+    }
+    pub fn key(&mut self, code: u8) -> WidgetResult {
+        let old = self.value;
+        match code {
+            0x48 => self.value = self.value.saturating_sub(1),
+            0x50 => self.value = self.value.saturating_add(1).min(self.max),
+            0x49 => self.value = self.value.saturating_sub(10),
+            0x51 => self.value = self.value.saturating_add(10).min(self.max),
+            _ => return WidgetResult::None,
+        }
+        if old != self.value {
+            WidgetResult::Changed
+        } else {
+            WidgetResult::None
+        }
     }
     pub fn motion(&mut self, y: i32) -> WidgetResult {
         if !self.dragging {
@@ -564,18 +586,27 @@ impl MenuBar {
         }
     }
     pub fn click(&mut self, x: i32, y: i32) -> WidgetResult {
+        if let Some(m) = self.open
+            && y >= self.rect.y + self.rect.h
+        {
+            let i = ((y - self.rect.y - self.rect.h) / 20) as usize;
+            let width = self.menus[m]
+                .1
+                .iter()
+                .map(|s| s.len() as i32 * 8)
+                .max()
+                .unwrap_or(40)
+                + 16;
+            if x >= self.rect.x && x < self.rect.x + width && i < self.menus[m].1.len() {
+                self.selected = Some(i);
+                self.open = None;
+                return WidgetResult::Activated(i);
+            }
+            self.open = None;
+            return WidgetResult::Changed;
+        }
         if y < self.rect.y || y >= self.rect.y + self.rect.h {
             return WidgetResult::None;
-        }
-        if let Some(m) = self.open {
-            if y >= self.rect.y + self.rect.h {
-                let i = ((y - self.rect.y - self.rect.h) / 20) as usize;
-                if i < self.menus[m].1.len() {
-                    self.selected = Some(i);
-                    self.open = None;
-                    return WidgetResult::Activated(i);
-                }
-            }
         }
         let mut xx = self.rect.x;
         for (i, (name, _)) in self.menus.iter().enumerate() {
@@ -724,30 +755,14 @@ mod tests {
     #[test]
     fn widgets_snapshot_and_interactions() {
         let mut s = Surface::new(640, 480);
-        let mut p = s.painter();
-        p.clear(color::FACE);
-        Button::new(Rect::new(12, 10, 100, 28), "Button").paint(&mut p);
-        Label::new(Rect::new(130, 16, 120, 18), "Label control").paint(&mut p);
-        Checkbox::new(Rect::new(12, 48, 150, 20), "Checked option", true).paint(&mut p);
-        RadioGroup::new(Rect::new(12, 78, 120, 52), &["Radio one", "Radio two"], 1).paint(&mut p);
-        Slider::new(Rect::new(160, 55, 230, 22), 65).paint(&mut p);
         let mut list = ListView::new(Rect::new(12, 145, 260, 120), &[90, 150]);
+        list.set_headers(&["Name", "Description"]);
         list.set_rows(alloc::vec![
-            alloc::vec!["Name".into(), "Description".into()],
             alloc::vec!["Clock".into(), "Time and date".into()],
             alloc::vec!["Settings".into(), "System options".into()],
             alloc::vec!["Task Manager".into(), "Open applications".into()],
         ]);
         list.selected = Some(2);
-        list.paint(&mut p);
-        ScrollBar::new(Rect::new(280, 145, 20, 120), 12, 4).paint(&mut p);
-        TabBar::new(
-            Rect::new(320, 145, 250, 26),
-            &["General", "Advanced", "About"],
-            1,
-        )
-        .paint(&mut p);
-        GroupBox::new(Rect::new(320, 185, 260, 86), "Group box").paint(&mut p);
         let mut menu = MenuBar::new(
             Rect::new(12, 290, 260, 24),
             &[
@@ -756,14 +771,32 @@ mod tests {
             ],
         );
         menu.open = Some(0);
-        menu.paint(&mut p);
-        MessageBox::new(
-            Rect::new(320, 300, 280, 130),
-            "Save your changes?",
-            MessageChoice::YesNo,
-        )
-        .paint(&mut p);
-        drop(p);
+        {
+            let mut p = s.painter();
+            p.clear(color::FACE);
+            Button::new(Rect::new(12, 10, 100, 28), "Button").paint(&mut p);
+            Label::new(Rect::new(130, 16, 120, 18), "Label control").paint(&mut p);
+            Checkbox::new(Rect::new(12, 48, 150, 20), "Checked option", true).paint(&mut p);
+            RadioGroup::new(Rect::new(12, 78, 120, 52), &["Radio one", "Radio two"], 1)
+                .paint(&mut p);
+            Slider::new(Rect::new(160, 55, 230, 22), 65).paint(&mut p);
+            list.paint(&mut p);
+            ScrollBar::new(Rect::new(280, 145, 20, 120), 12, 4).paint(&mut p);
+            TabBar::new(
+                Rect::new(320, 145, 250, 26),
+                &["General", "Advanced", "About"],
+                1,
+            )
+            .paint(&mut p);
+            GroupBox::new(Rect::new(320, 185, 260, 86), "Group box").paint(&mut p);
+            menu.paint(&mut p);
+            MessageBox::new(
+                Rect::new(320, 300, 280, 130),
+                "Save your changes?",
+                MessageChoice::YesNo,
+            )
+            .paint(&mut p);
+        }
         std::fs::create_dir_all("../../build/ui-snapshots").ok();
         std::fs::write(
             "../../build/ui-snapshots/widgets.png",
@@ -776,7 +809,11 @@ mod tests {
         let mut slider = Slider::new(Rect::new(0, 0, 110, 20), 50);
         assert_eq!(slider.key(0x4d), WidgetResult::Changed);
         assert_eq!(slider.value, 51);
-        assert_eq!(list.click(20, 186, 1000), WidgetResult::Selected(1));
-        assert_eq!(list.click(20, 186, 1200), WidgetResult::Activated(1));
+        let mut bar = ScrollBar::new(Rect::new(0, 0, 16, 120), 20, 4);
+        assert_eq!(bar.key(0x50), WidgetResult::Changed);
+        assert_eq!(bar.value, 5);
+        assert_eq!(menu.click(20, 320), WidgetResult::Activated(0));
+        assert_eq!(list.click(20, 170, 1000), WidgetResult::Selected(0));
+        assert_eq!(list.click(20, 170, 1200), WidgetResult::Activated(0));
     }
 }
