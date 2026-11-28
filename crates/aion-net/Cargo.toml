@@ -6,3 +6,6 @@ license.workspace = true
 
 [dependencies]
 aion-hal = { path = "../aion-hal" }
+embedded-io = { version = "0.7", default-features = false }
+embedded-tls = { version = "0.19", default-features = false }
+rand_core = { version = "0.6", default-features = false }

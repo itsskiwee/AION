@@ -55,6 +55,7 @@ pub fn create() -> Option<Box<dyn Service>> {
         interface: interface.take(),
         online_ip: None,
         offline_reported: false,
+        connect_reported: false,
     }))
 }
 
@@ -62,6 +63,7 @@ struct NetService {
     interface: Option<Interface>,
     online_ip: Option<[u8; 4]>,
     offline_reported: bool,
+    connect_reported: bool,
 }
 
 impl Service for NetService {
@@ -83,6 +85,14 @@ impl Service for NetService {
         };
         interface.poll(now_ns);
         crate::desktop::net::poll(interface, now_ns);
+        if !self.connect_reported && self.online_ip.is_none() {
+            bus.publish(Event::Net(NetState::Connecting));
+            bus.publish(Event::Status {
+                key: "net",
+                value: String::from("connecting"),
+            });
+            self.connect_reported = true;
+        }
         if let Some(lease) = interface.dhcp_lease() {
             let ip = lease.address.0;
             if self.online_ip != Some(ip) {

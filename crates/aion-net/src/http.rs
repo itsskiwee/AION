@@ -5,7 +5,10 @@
 //! by that socket. Bodies are capped at 1 MiB. Set `keep_alive` from the
 //! request's Connection header; SSE responses remain open and use `send_event`
 //! to stream MCP events.
+use super::{Interface, TcpId, TcpState};
+use aion_hal::Hal;
 use alloc::{string::String, vec::Vec};
+use embedded_io::{Error as EmbeddedError, ErrorKind as EmbeddedErrorKind, ErrorType, Read, Write};
 
 pub const MAX_BODY: usize = 4 * 1024 * 1024;
 const MAX_HEADER: usize = 64 * 1024;
@@ -92,6 +95,167 @@ pub struct ResponseDecoder {
 }
 
 pub type DecodedResponse = (u16, Vec<(String, String)>, Vec<u8>);
+
+/// Perform one TLS 1.3 exchange over an established TCP socket. This uses
+/// embedded-tls' RustCrypto-backed AES-GCM/SHA implementation and HAL entropy.
+/// Certificate verification is intentionally unavailable until AION has a CA
+/// store and trusted wall clock; callers must treat the response as unauthenticated.
+pub fn https_request(
+    interface: &mut Interface,
+    socket: TcpId,
+    server_name: &str,
+    request: &[u8],
+    hal: &'static dyn Hal,
+    deadline_ns: u64,
+) -> Result<DecodedResponse, HttpError> {
+    let tcp = TcpIo {
+        interface,
+        socket,
+        hal,
+        deadline_ns,
+    };
+    let mut read_record = alloc::vec![0u8; 16_640];
+    let mut write_record = alloc::vec![0u8; 16_640];
+    let config = embedded_tls::TlsConfig::new()
+        .with_server_name(server_name)
+        .enable_rsa_signatures();
+    let provider = embedded_tls::UnsecureProvider::new::<embedded_tls::Aes128GcmSha256>(HalRng {
+        hal,
+        pool: 0,
+        left: 0,
+    });
+    let mut tls =
+        embedded_tls::blocking::TlsConnection::new(tcp, &mut read_record, &mut write_record);
+    tls.open(embedded_tls::TlsContext::new(&config, provider))
+        .map_err(|_| HttpError::Io)?;
+    tls.write_all(request).map_err(|_| HttpError::Io)?;
+    tls.flush().map_err(|_| HttpError::Io)?;
+    let mut decoder = ResponseDecoder::new();
+    let mut buffer = [0u8; 2048];
+    loop {
+        let n = tls.read(&mut buffer).map_err(|_| HttpError::Io)?;
+        if n == 0 {
+            return decoder.push(&[], true)?.ok_or(HttpError::Incomplete);
+        }
+        if let Some(response) = decoder.push(&buffer[..n], false)? {
+            return Ok(response);
+        }
+    }
+}
+
+struct HalRng {
+    hal: &'static dyn Hal,
+    pool: u64,
+    left: u8,
+}
+impl rand_core::RngCore for HalRng {
+    fn next_u32(&mut self) -> u32 {
+        self.next_u64() as u32
+    }
+    fn next_u64(&mut self) -> u64 {
+        self.hal.random_u64()
+    }
+    fn fill_bytes(&mut self, dest: &mut [u8]) {
+        for byte in dest {
+            if self.left == 0 {
+                self.pool = self.hal.random_u64();
+                self.left = 8;
+            }
+            *byte = self.pool as u8;
+            self.pool >>= 8;
+            self.left -= 1;
+        }
+    }
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core::Error> {
+        self.fill_bytes(dest);
+        Ok(())
+    }
+}
+impl rand_core::CryptoRng for HalRng {}
+
+#[derive(Debug)]
+enum TcpIoError {
+    TimedOut,
+    Closed,
+    Stack,
+}
+impl core::fmt::Display for TcpIoError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("TCP stream error")
+    }
+}
+impl EmbeddedError for TcpIoError {
+    fn kind(&self) -> EmbeddedErrorKind {
+        match self {
+            Self::TimedOut => EmbeddedErrorKind::TimedOut,
+            Self::Closed => EmbeddedErrorKind::ConnectionReset,
+            Self::Stack => EmbeddedErrorKind::Other,
+        }
+    }
+}
+impl core::error::Error for TcpIoError {}
+struct TcpIo<'a> {
+    interface: &'a mut Interface,
+    socket: TcpId,
+    hal: &'static dyn Hal,
+    deadline_ns: u64,
+}
+impl TcpIo<'_> {
+    fn wait(&mut self) -> Result<(), TcpIoError> {
+        loop {
+            let now = self.hal.now_ns();
+            if now >= self.deadline_ns {
+                return Err(TcpIoError::TimedOut);
+            }
+            if matches!(
+                self.interface.tcp_state(self.socket),
+                Some(TcpState::Closed) | None
+            ) {
+                return Err(TcpIoError::Closed);
+            }
+            self.interface.poll(now);
+            core::hint::spin_loop();
+        }
+    }
+}
+impl ErrorType for TcpIo<'_> {
+    type Error = TcpIoError;
+}
+impl Read for TcpIo<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
+        loop {
+            let n = self
+                .interface
+                .tcp_receive(self.socket, buf)
+                .map_err(|_| TcpIoError::Stack)?;
+            if n != 0 {
+                return Ok(n);
+            }
+            if matches!(
+                self.interface.tcp_state(self.socket),
+                Some(TcpState::RemoteClosed | TcpState::Closed) | None
+            ) {
+                return Ok(0);
+            }
+            self.wait()?;
+        }
+    }
+}
+impl Write for TcpIo<'_> {
+    fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
+        loop {
+            let now = self.hal.now_ns();
+            match self.interface.tcp_send(self.socket, buf, now) {
+                Ok(n) if n > 0 => return Ok(n),
+                Ok(_) => self.wait()?,
+                Err(_) => return Err(TcpIoError::Stack),
+            }
+        }
+    }
+    fn flush(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
 
 impl ResponseDecoder {
     pub fn new() -> Self {

@@ -11,21 +11,23 @@ Networking foundation merged into main as `81a000c`; this worktree has since con
 - NET-07: Replaced `svc/net.rs` stub with virtio NIC discovery, DHCP polling, `Net` and `Status{key:"net"}` events, `NIC_READY`, and `NET_DHCP_LEASE` logs. `desktop/net.rs::status()` reports offline, connecting, or the leased IP.
 - NET-06: Added a poll-driven TCP client with handshake, acknowledged sends, bounded receive buffer, FIN/RST, peer window handling, retransmission, and timeout. Host loopback test simulates a dropped segment and verifies retry.
 - NET-08: Added a poll-driven HTTP/1.1 client over TCP, URL/DNS resolution, request headers, Content-Length/chunked/EOF response framing, redirects (up to five), a 4 MiB body cap, a 15 second timeout, and `HTTP_DONE` logging.
+- NET-09: Added TLS 1.3 via `embedded-tls` with RustCrypto-backed AES-128-GCM/SHA-256 and a `CryptoRng` adapter over `hal.random_u64`; SNI is set for HTTPS requests.
 
 ## Doing
 
-- NET-06/08: TCP and plain HTTP client flow are implemented. Retransmission and response framing have host tests.
+- NET-06/08/09: TCP, plain HTTP, and TLS client flow compile; only TCP and response framing have host tests. Live network interoperability is unverified.
 
 ## Next
 
-- Test live plain HTTP sites (`example.com`, `neverssl.com`, `info.cern.ch`) in QEMU slirp on Windows and fix any integration issues.
-- Add TLS 1.3. There is currently no HTTPS support, certificate validation path, or trust root store; HTTPS requests fail clearly instead of sending plaintext.
+- Test live plain HTTP and HTTPS sites (`example.com`, `neverssl.com`, `info.cern.ch`) in QEMU slirp on Windows.
+- Add a CA trust store and trusted clock before relying on HTTPS for authenticated browsing.
 - Consider e1000, mDNS, and SNTP after Browser networking works.
 
 ## Blocked / Needs
 
 - No external changes are required at this point. Kernel PCI, DMA, timer, and random APIs were sufficient for the initial transport and DHCP service glue.
-- No QEMU/Windows guest lease or site request was run in this environment. HTTPS/TLS, certificate verification, e1000, mDNS, and SNTP do not work yet.
+- TLS encryption is implemented, but certificate chains and hostnames are not verified: `embedded-tls`'s `UnsecureProvider` is used because AION has no CA root store or trusted clock. HTTPS is vulnerable to man-in-the-middle attacks until verification is added. `Hal::random_u64` is used as requested; its implementation may fall back to a TSC mix when RDRAND is unavailable.
+- No QEMU/Windows guest lease or site request was run in this environment. Certificate verification, e1000, mDNS, and SNTP do not work yet.
 
 ## Validation
 
@@ -34,6 +36,8 @@ Networking foundation merged into main as `81a000c`; this worktree has since con
 - `cargo test -p aion-net`: 13 passed; `cargo clippy -p aion-net -- -D warnings`: passed.
 - TCP loopback/loss test: passed.
 - Plain HTTP client service glue compiles for `x86_64-unknown-none`; no live site test was performed.
+- TLS client and kernel integration compile for `x86_64-unknown-none`; no live HTTPS handshake was performed.
 - `cargo check -p aion-kernel --target x86_64-unknown-none`: passed with existing dead-code warnings.
 - `cargo xtask check`: passed (workspace checks/tests and release kernel build).
+- `cargo fmt --check` and `git diff --check`: passed.
 - No snapshots.

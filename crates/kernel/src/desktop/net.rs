@@ -3,7 +3,7 @@
 use aion_gui::{HttpPoll, HttpResponse, RequestId};
 use aion_net::{
     Interface, Ipv4Addr, TcpId, TcpState,
-    http::{ResponseDecoder, Url},
+    http::{ResponseDecoder, Url, https_request},
 };
 use alloc::{
     format,
@@ -63,19 +63,16 @@ pub fn http_request(
     {
         return Err(String::from("invalid HTTP method"));
     }
-    let parsed = Url::parse(url).map_err(|_| String::from("invalid URL"))?;
-    if parsed.secure {
-        return Err(String::from(
-            "HTTPS is not available: TLS client is not implemented",
-        ));
-    }
+    Url::parse(url).map_err(|_| String::from("invalid URL"))?;
     if body.len() > 4 * 1024 * 1024 {
         return Err(String::from("request body is too large"));
     }
     if headers.iter().any(|(n, v)| {
         n.is_empty()
-            || n.bytes().any(|b| b == b'\r' || b == b'\n')
-            || v.bytes().any(|b| b == b'\r' || b == b'\n')
+            || !n
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+            || v.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)
     }) {
         return Err(String::from("invalid HTTP header"));
     }
@@ -140,13 +137,7 @@ pub fn poll(interface: &mut Interface, now_ns: u64) {
 
 fn advance(interface: &mut Interface, request: &mut Request, now_ns: u64) {
     let parsed = match Url::parse(&request.url) {
-        Ok(url) if !url.secure => url,
-        Ok(_) => {
-            request.result = Some(HttpPoll::Failed(String::from(
-                "HTTPS TLS is not implemented",
-            )));
-            return;
-        }
+        Ok(url) => url,
         Err(_) => {
             request.result = Some(HttpPoll::Failed(String::from("invalid URL")));
             return;
@@ -201,6 +192,26 @@ fn advance(interface: &mut Interface, request: &mut Request, now_ns: u64) {
                 request.result = Some(HttpPoll::Failed(String::from("missing TCP socket")));
                 return;
             };
+            if parsed.secure {
+                let deadline = request.started_ns.saturating_add(TIMEOUT_NS);
+                match https_request(
+                    interface,
+                    tcp,
+                    &parsed.host,
+                    &request.wire,
+                    crate::hal::get(),
+                    deadline,
+                ) {
+                    Ok((status, headers, body)) => {
+                        finish_response(interface, request, status, headers, body, now_ns)
+                    }
+                    Err(_) => {
+                        request.result =
+                            Some(HttpPoll::Failed(String::from("TLS/HTTPS request failed")))
+                    }
+                }
+                return;
+            }
             if request.sent < request.wire.len() {
                 match interface.tcp_send(tcp, &request.wire[request.sent..], now_ns) {
                     Ok(n) => request.sent += n,
@@ -241,7 +252,7 @@ fn advance(interface: &mut Interface, request: &mut Request, now_ns: u64) {
 
 fn build_request(request: &Request, url: &Url) -> Vec<u8> {
     let mut wire = format!("{} {} HTTP/1.1\r\nHost: {}{}\r\nUser-Agent: AION/0.1\r\nConnection: close\r\nAccept-Encoding: identity\r\n", request.method, url.path_and_query, url.host,
-        if url.port == 80 { String::new() } else { format!(":{}", url.port) }).into_bytes();
+        if url.port == if url.secure { 443 } else { 80 } { String::new() } else { format!(":{}", url.port) }).into_bytes();
     for (name, value) in &request.headers {
         if name.eq_ignore_ascii_case("host")
             || name.eq_ignore_ascii_case("connection")
@@ -329,8 +340,9 @@ fn resolve_location(base: &str, location: &str) -> Option<String> {
         return Some(location.into());
     }
     let base_url = Url::parse(base).ok()?;
+    let scheme = if base_url.secure { "https" } else { "http" };
     if location.starts_with("//") {
-        return Some(format!("http:{location}"));
+        return Some(format!("{scheme}:{location}"));
     }
     let authority = if base_url.port == 80 {
         base_url.host.clone()
@@ -360,7 +372,7 @@ fn resolve_location(base: &str, location: &str) -> Option<String> {
             _ => parts.push(part),
         }
     }
-    Some(format!("http://{authority}/{}", parts.join("/")))
+    Some(format!("{scheme}://{authority}/{}", parts.join("/")))
 }
 
 fn parse_ipv4(host: &str) -> Option<Ipv4Addr> {
