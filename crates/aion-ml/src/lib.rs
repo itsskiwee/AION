@@ -1,4 +1,6 @@
-//! aion-ml: see PLAN.md and prompts/ for the owner and scope.
+//! no_std-friendly tensor and offline command recognition primitives.
 #![cfg_attr(not(test), no_std)]
-
 extern crate alloc;
+
+pub mod keywords;
+pub mod tensor;

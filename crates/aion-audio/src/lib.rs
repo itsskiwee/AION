@@ -1,4 +1,6 @@
-//! aion-audio: see PLAN.md and prompts/ for the owner and scope.
+//! Host-testable audio DSP and Intel HDA support.
 #![cfg_attr(not(test), no_std)]
 
 extern crate alloc;
+
+pub mod dsp;
