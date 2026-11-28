@@ -31,3 +31,23 @@ Next:
 G1 Round 4 request (2026-11-28): please add `-device VGA,vgamem_mb=32` to xtask's QEMU invocation so the GOP preference can reach 1920x1080 reliably, and add `-device virtio-tablet-pci`. The G1 worktree updated only the loader GOP selection code; the current xtask invocation still specifies `VGA,xres=1920,yres=1080` without extra VRAM.
 
 G1 Round 4 follow-up: G1's loader boot now logs `GOP_READY 1920x1080 format=Bgrx8888`; please add the requested 32 MiB VRAM setting and `virtio-tablet-pci` to xtask QEMU args. G1 did not change xtask or either runner script.
+
+## Round 5 G2 (2026-11-28)
+
+Done:
+- Boot-volume `desktop::fs::{list_dir,read_file}` uses `crate::boot_files::Volume` and validates absolute ASCII 8.3 paths. Files and Text Editor app implementations plus `files.png`/`editor.png` snapshots are in progress.
+- xtask writes an empty 64 MiB MBR-partitioned FAT32 image at `build/data.img`, attaches it as virtio-blk, and adds the requested 32 MiB VGA memory and virtio tablet devices.
+- Windows run guide documents the data image and file-save/reboot checklist.
+
+Doing:
+- Files app, editor behavior, writable virtio/FAT32 implementation.
+
+Next:
+- Add the modern virtio-blk driver and writable FAT32 support, then connect `/DATA` through `desktop/fs.rs`.
+- Finish editor interaction details and review snapshots.
+
+Needs:
+- G1: wire the new desktop app registry and `KernelHost` into the running desktop service so Files and Text Editor can be opened; `desktop/mod.rs` and service integration are G1-owned.
+- G1: expose an init hook after PCI enumeration for G2's virtio-blk initialization, or call `virtio_blk::init()` from the kernel boot path when adding it.
+
+Snapshots: `build/ui-snapshots/files.png`, `build/ui-snapshots/editor.png`.
