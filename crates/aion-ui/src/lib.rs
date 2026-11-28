@@ -1,935 +1,808 @@
-//! Voice-first AION compositor primitives.
+//! Hand-built CP437 text-cell interface for AION.
 #![cfg_attr(not(test), no_std)]
-
 extern crate alloc;
-
-use aion_abi::{Card, Event, ListenState, NetState};
-use alloc::vec;
-use alloc::vec::Vec;
-
+use aion_abi::{Card, Event, ListenState, NetState, UiCommand};
+use alloc::{format, string::String, vec, vec::Vec};
+pub const PALETTE: [u32; 16] = [
+    0x000000, 0x0000aa, 0x00aa00, 0x00aaaa, 0xaa0000, 0xaa00aa, 0xaa5500, 0xaaaaaa, 0x555555,
+    0x5555ff, 0x55ff55, 0x55ffff, 0xff5555, 0xff55ff, 0xffff55, 0xffffff,
+];
+pub const FONT: &[u8; 4096] = include_bytes!("../../kernel/src/font8x16.bin");
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Cell {
+    pub ch: u8,
+    pub fg: u8,
+    pub bg: u8,
+}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rect {
-    pub x: i32,
-    pub y: i32,
-    pub w: i32,
-    pub h: i32,
+    pub x: usize,
+    pub y: usize,
+    pub w: usize,
+    pub h: usize,
 }
-
-/// ARGB software canvas. All coordinates are clipped to the canvas; callers
-/// render here and copy dirty regions to the framebuffer without reading it.
-pub struct Canvas {
-    pub width: usize,
-    pub height: usize,
-    pub stride: usize,
-    pub pixels: Vec<u32>,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Grid {
+    pub cols: usize,
+    pub rows: usize,
+    pub cells: Vec<Cell>,
 }
-
-impl Canvas {
-    pub fn new(width: usize, height: usize) -> Self {
-        let stride = width;
+impl Grid {
+    pub fn new(cols: usize, rows: usize) -> Self {
         Self {
-            width,
-            height,
-            stride,
-            pixels: vec![0xff000000; stride.saturating_mul(height)],
+            cols,
+            rows,
+            cells: vec![Cell::default(); cols.saturating_mul(rows)],
         }
     }
-    pub fn clear(&mut self, color: u32) {
-        self.pixels.fill(color);
+    fn index(&self, x: usize, y: usize) -> Option<usize> {
+        (x < self.cols && y < self.rows).then_some(y * self.cols + x)
     }
-    fn blend(&mut self, x: i32, y: i32, color: u32, coverage: u8) {
-        if x < 0 || y < 0 || x as usize >= self.width || y as usize >= self.height {
+    pub fn get(&self, x: usize, y: usize) -> Option<Cell> {
+        self.index(x, y).map(|i| self.cells[i])
+    }
+    pub fn put_cp437(&mut self, x: usize, y: usize, ch: u8, fg: u8, bg: u8) {
+        if let Some(i) = self.index(x, y) {
+            self.cells[i] = Cell {
+                ch,
+                fg: fg & 15,
+                bg: bg & 15,
+            };
+        }
+    }
+    pub fn put_str(&mut self, x: usize, y: usize, s: &str, fg: u8, bg: u8) {
+        for (i, ch) in s.chars().enumerate() {
+            self.put_cp437(
+                x.saturating_add(i),
+                y,
+                if ch.is_ascii() { ch as u8 } else { b'?' },
+                fg,
+                bg,
+            )
+        }
+    }
+    pub fn fill(&mut self, ch: u8, fg: u8, bg: u8) {
+        self.cells.fill(Cell {
+            ch,
+            fg: fg & 15,
+            bg: bg & 15,
+        })
+    }
+    pub fn hline(&mut self, x: usize, y: usize, n: usize, ch: u8, fg: u8, bg: u8) {
+        for d in 0..n {
+            self.put_cp437(x.saturating_add(d), y, ch, fg, bg)
+        }
+    }
+    pub fn vline(&mut self, x: usize, y: usize, n: usize, ch: u8, fg: u8, bg: u8) {
+        for d in 0..n {
+            self.put_cp437(x, y.saturating_add(d), ch, fg, bg)
+        }
+    }
+    pub fn frame(&mut self, r: Rect, double: bool, title: &str) {
+        if r.w < 2 || r.h < 2 {
             return;
         }
-        let i = y as usize * self.stride + x as usize;
-        let a = ((color >> 24) * coverage as u32 + 127) / 255;
-        if a == 255 {
-            self.pixels[i] = color;
-            return;
-        }
-        let old = self.pixels[i];
-        let inv = 255 - a;
-        let channel = |shift| {
-            ((((color >> shift) & 255u32) * a + ((old >> shift) & 255u32) * inv + 127u32) / 255u32)
-                & 255u32
+        let (tl, hr, tr, vr, bl, br) = if double {
+            (0xc9, 0xcd, 0xbb, 0xba, 0xc8, 0xbc)
+        } else {
+            (0xda, 0xc4, 0xbf, 0xb3, 0xc0, 0xd9)
         };
-        self.pixels[i] = 0xff000000u32 | channel(16) << 16 | channel(8) << 8 | channel(0);
+        let (fg, bg) = self.get(r.x, r.y).map_or((15, 0), |c| (c.fg, c.bg));
+        self.put_cp437(r.x, r.y, tl, fg, bg);
+        self.put_cp437(r.x + r.w - 1, r.y, tr, fg, bg);
+        self.put_cp437(r.x, r.y + r.h - 1, bl, fg, bg);
+        self.put_cp437(r.x + r.w - 1, r.y + r.h - 1, br, fg, bg);
+        self.hline(r.x + 1, r.y, r.w - 2, hr, fg, bg);
+        self.hline(r.x + 1, r.y + r.h - 1, r.w - 2, hr, fg, bg);
+        self.vline(r.x, r.y + 1, r.h - 2, vr, fg, bg);
+        self.vline(r.x + r.w - 1, r.y + 1, r.h - 2, vr, fg, bg);
+        if !title.is_empty() && r.w > 4 {
+            self.put_str(r.x + 2, r.y, &format!(" {} ", title), fg, bg)
+        }
     }
-    pub fn fill_rect(&mut self, r: Rect, color: u32) {
-        let x0 = r.x.max(0);
-        let y0 = r.y.max(0);
-        let x1 = (r.x.saturating_add(r.w)).min(self.width as i32);
-        let y1 = (r.y.saturating_add(r.h)).min(self.height as i32);
-        for y in y0..y1 {
-            for x in x0..x1 {
-                self.blend(x, y, color, 255);
+    pub fn meter(&mut self, x: usize, y: usize, w: usize, value: u8, fg: u8, bg: u8) {
+        let units = (value.min(100) as usize)
+            .saturating_mul(w)
+            .saturating_mul(4);
+        let full = units / 400;
+        let rem = ((units % 400) + 50) / 100;
+        for i in 0..w {
+            let q = if i < full {
+                4
+            } else if i == full {
+                rem.min(4)
+            } else {
+                0
+            };
+            self.put_cp437(
+                x + i,
+                y,
+                match q {
+                    0 => 0xb0,
+                    1 => 0xb0,
+                    2 => 0xb1,
+                    3 => 0xb2,
+                    _ => 0xdb,
+                },
+                fg,
+                bg,
+            )
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RowSpan {
+    pub y: usize,
+    pub x: usize,
+    pub width: usize,
+}
+pub fn render(
+    g: &Grid,
+    prev: &mut Grid,
+    scale: usize,
+    out: &mut [u32],
+    stride: usize,
+    origin: (usize, usize),
+) -> Vec<RowSpan> {
+    let s = scale.clamp(1, 2);
+    let mut spans = Vec::new();
+    if prev.cols != g.cols || prev.rows != g.rows {
+        *prev = Grid::new(g.cols, g.rows)
+    }
+    let height = if stride == 0 { 0 } else { out.len() / stride };
+    for y in 0..g.rows {
+        let mut x = 0;
+        while x < g.cols {
+            let idx = y * g.cols + x;
+            if g.cells[idx] == prev.cells[idx] {
+                x += 1;
+                continue;
             }
-        }
-    }
-    pub fn rounded_rect(&mut self, r: Rect, radius: i32, color: u32) {
-        if r.w <= 0 || r.h <= 0 {
-            return;
-        }
-        let rad = radius.max(0).min(r.w.min(r.h) / 2);
-        for y in r.y.max(0)..r.y.saturating_add(r.h).min(self.height as i32) {
-            for x in r.x.max(0)..r.x.saturating_add(r.w).min(self.width as i32) {
-                let cx = if x < r.x + rad {
-                    r.x + rad
-                } else if x >= r.x + r.w - rad {
-                    r.x + r.w - rad - 1
-                } else {
-                    x
-                };
-                let cy = if y < r.y + rad {
-                    r.y + rad
-                } else if y >= r.y + r.h - rad {
-                    r.y + r.h - rad - 1
-                } else {
-                    y
-                };
-                let dx = x - cx;
-                let dy = y - cy;
-                let d2 = dx * dx + dy * dy;
-                let rr = rad * rad;
-                if d2 <= rr {
-                    self.blend(x, y, color, 255);
-                } else if d2 <= rr + 2 * rad {
-                    self.blend(
-                        x,
-                        y,
-                        color,
-                        255u8.saturating_sub(((d2 - rr) * 255 / (2 * rad).max(1)) as u8),
-                    );
-                }
-            }
-        }
-    }
-    pub fn circle(&mut self, cx: i32, cy: i32, radius: i32, color: u32) {
-        let r2 = radius * radius;
-        for y in (cy - radius).max(0)..(cy + radius + 1).min(self.height as i32) {
-            for x in (cx - radius).max(0)..(cx + radius + 1).min(self.width as i32) {
-                let d = (x - cx) * (x - cx) + (y - cy) * (y - cy);
-                if d <= r2 {
-                    self.blend(x, y, color, 255);
-                } else if d <= r2 + radius * 2 {
-                    self.blend(
-                        x,
-                        y,
-                        color,
-                        (255 - (d - r2) * 255 / (2 * radius).max(1)) as u8,
-                    );
-                }
-            }
-        }
-    }
-    pub fn radial_glow(&mut self, cx: i32, cy: i32, radius: i32, rgb: u32, strength: u8) {
-        let r2 = radius.max(1) * radius.max(1);
-        for y in (cy - radius).max(0)..(cy + radius + 1).min(self.height as i32) {
-            for x in (cx - radius).max(0)..(cx + radius + 1).min(self.width as i32) {
-                let d = (x - cx) * (x - cx) + (y - cy) * (y - cy);
-                if d < r2 {
-                    let a = (strength as i32 * (r2 - d) / r2) as u8;
-                    self.blend(x, y, (u32::from(a) << 24) | (rgb & 0xffffff), 255);
-                }
-            }
-        }
-    }
-    pub fn blit(&mut self, x: i32, y: i32, w: usize, h: usize, src: &[u32], src_stride: usize) {
-        for sy in 0..h {
-            for sx in 0..w {
-                let si = sy * src_stride + sx;
-                if si < src.len() {
-                    self.blend(x + sx as i32, y + sy as i32, src[si], 255);
-                }
-            }
-        }
-    }
-    pub fn text(&mut self, x: i32, baseline: i32, text: &str, size: u8, color: u32) {
-        let atlas: &[u8] = match size {
-            0..=17 => include_bytes!(concat!(env!("OUT_DIR"), "/atlas-15.bin")),
-            18..=23 => include_bytes!(concat!(env!("OUT_DIR"), "/atlas-20.bin")),
-            24..=40 => include_bytes!(concat!(env!("OUT_DIR"), "/atlas-28.bin")),
-            _ => include_bytes!(concat!(env!("OUT_DIR"), "/atlas-56.bin")),
-        };
-        let mut x = x;
-        for ch in text.bytes() {
-            let mut off = 0usize;
-            while off + 7 <= atlas.len() {
-                let c = atlas[off];
-                let w = atlas[off + 1] as usize;
-                let h = atlas[off + 2] as usize;
-                let ymin = atlas[off + 4] as i8 as i32;
-                let advance = u16::from_le_bytes([atlas[off + 5], atlas[off + 6]]) as i32;
-                let start = off + 7;
-                let end = start.saturating_add(w * h);
-                if end > atlas.len() {
-                    break;
-                }
-                if c == ch {
-                    for gy in 0..h {
-                        for gx in 0..w {
-                            self.blend(
-                                x + gx as i32,
-                                baseline - ymin - h as i32 + gy as i32,
-                                color,
-                                atlas[start + gy * w + gx],
-                            );
+            let start = x;
+            while x < g.cols && g.cells[y * g.cols + x] != prev.cells[y * g.cols + x] {
+                let c = g.cells[y * g.cols + x];
+                let fg = PALETTE[(c.fg & 15) as usize];
+                let bg = PALETTE[(c.bg & 15) as usize];
+                let glyph = &FONT[c.ch as usize * 16..c.ch as usize * 16 + 16];
+                let ox = origin.0 + x * 8 * s;
+                let oy = origin.1 + y * 16 * s;
+                for gy in 0..16 {
+                    for gx in 0..8 {
+                        let color = if glyph[gy] & (0x80 >> gx) != 0 {
+                            fg
+                        } else {
+                            bg
+                        };
+                        for sy in 0..s {
+                            let py = oy + gy * s + sy;
+                            if py < height {
+                                for sx in 0..s {
+                                    let px = ox + gx * s + sx;
+                                    if px < stride {
+                                        let i = py * stride + px;
+                                        if i < out.len() {
+                                            out[i] = color
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
-                    x += advance;
-                    break;
                 }
-                off = end;
+                prev.cells[y * g.cols + x] = c;
+                x += 1
             }
+            spans.push(RowSpan {
+                y,
+                x: start,
+                width: x - start,
+            })
         }
     }
-    /// Draw a line clipped to `max_width`, replacing its tail with an ellipsis.
-    pub fn text_ellipsis(
-        &mut self,
-        x: i32,
-        baseline: i32,
-        text: &str,
-        max_width: i32,
-        size: u8,
-        color: u32,
-    ) {
-        let limit = (max_width.max(0) as usize) / (size.max(1) as usize * 3 / 5).max(1);
-        if text.len() <= limit {
-            self.text(x, baseline, text, size, color);
-            return;
-        }
-        let keep = limit.saturating_sub(1).min(text.len());
-        let mut end = keep;
-        while !text.is_char_boundary(end) {
-            end = end.saturating_sub(1);
-        }
-        let mut label = alloc::string::String::from(&text[..end]);
-        label.push('…');
-        self.text(x, baseline, &label, size, color);
-    }
-    /// Word-wraps text into the supplied pixel width and returns the next baseline.
-    pub fn text_wrapped(
-        &mut self,
-        x: i32,
-        baseline: i32,
-        text: &str,
-        max_width: i32,
-        size: u8,
-        color: u32,
-    ) -> i32 {
-        let capacity = (max_width.max(1) as usize) / (size.max(1) as usize * 3 / 5).max(1);
-        let mut y = baseline;
-        let mut line = alloc::string::String::new();
-        for word in text.split_whitespace() {
-            if !line.is_empty() && line.len() + 1 + word.len() > capacity {
-                self.text(x, y, &line, size, color);
-                line.clear();
-                y += size as i32 + 6;
-            }
-            if !line.is_empty() {
-                line.push(' ');
-            }
-            line.push_str(word);
-        }
-        if !line.is_empty() {
-            self.text(x, y, &line, size, color);
-        }
-        y + size as i32 + 6
-    }
+    spans
 }
-
-#[derive(Clone)]
-struct UiCard {
-    card: Card,
-    born_ns: u64,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum App {
+    Home,
     Notes,
     Files,
     Monitor,
-    Clock,
     Settings,
+    Help,
 }
-
+#[derive(Clone)]
+struct Activity {
+    first: String,
+    second: String,
+}
+#[derive(Clone)]
+struct Confirm {
+    call_id: u64,
+    question: String,
+}
 pub struct Ui {
     pub listen: ListenState,
     pub net: NetState,
     pub mic_level: u8,
-    transcript: Option<(alloc::string::String, bool, u64)>,
-    cards: Vec<UiCard>,
-    toast: Option<(alloc::string::String, alloc::string::String, u64)>,
-    app: Option<App>,
-    pub nic: alloc::string::String,
-    pub mac: alloc::string::String,
-    pub voiceos: alloc::string::String,
-    pub audio: alloc::string::String,
-    pub last_tool: alloc::string::String,
-    pub stt: alloc::string::String,
-    pub memory: alloc::string::String,
-    pub rx_bytes: Option<u64>,
-    pub tx_bytes: Option<u64>,
     pub volume: u8,
-    pub pointer: (i32, i32),
-    palette: Option<alloc::string::String>,
-    notes: alloc::string::String,
+    pub pointer: (usize, usize),
+    pub uptime: u64,
+    pub memory: String,
+    pub nic: String,
+    pub voiceos: String,
+    pub audio: String,
+    pub stt: String,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub pci_count: u32,
+    pub notes: Vec<String>,
+    pub files: Vec<String>,
+    pub templates: u32,
+    pub mode: String,
+    pub palette: String,
+    pub transcript: String,
+    pub app: App,
+    activity: Vec<Activity>,
+    toast: Option<(String, u64)>,
+    confirm: Option<Confirm>,
 }
-
-fn parse_metric(body: &str, prefix: &str) -> Option<u64> {
-    body.split_whitespace()
-        .find_map(|part| part.strip_prefix(prefix)?.parse().ok())
-}
-
 impl Default for Ui {
     fn default() -> Self {
         Self {
             listen: ListenState::Idle,
             net: NetState::Offline,
             mic_level: 0,
-            transcript: None,
-            cards: Vec::new(),
+            volume: 50,
+            pointer: (64, 24),
+            uptime: 0,
+            memory: "--".into(),
+            nic: "--".into(),
+            voiceos: "COM2 OK".into(),
+            audio: "--".into(),
+            stt: "--".into(),
+            rx_bytes: 0,
+            tx_bytes: 0,
+            pci_count: 0,
+            notes: Vec::new(),
+            files: Vec::new(),
+            templates: 0,
+            mode: "Offline".into(),
+            palette: String::new(),
+            transcript: String::new(),
+            app: App::Home,
+            activity: Vec::new(),
             toast: None,
-            app: None,
-            nic: alloc::string::String::from("NIC --"),
-            mac: alloc::string::String::from("MAC --"),
-            voiceos: alloc::string::String::from("VoiceOS: waiting"),
-            audio: alloc::string::String::from("Audio: unavailable"),
-            last_tool: alloc::string::String::from("No tool calls yet"),
-            stt: alloc::string::String::from("STT: unavailable"),
-            memory: alloc::string::String::from("Memory: --"),
-            rx_bytes: None,
-            tx_bytes: None,
-            volume: 70,
-            pointer: (20, 20),
-            palette: None,
-            notes: alloc::string::String::new(),
+            confirm: None,
         }
     }
 }
 impl Ui {
-    pub fn open_app(&mut self, name: &str) -> bool {
-        self.app = match name {
-            "notes" => Some(App::Notes),
-            "files" => Some(App::Files),
-            "monitor" => Some(App::Monitor),
-            "clock" => Some(App::Clock),
-            "settings" => Some(App::Settings),
+    pub fn open_app(&mut self, n: &str) -> bool {
+        self.app = match n {
+            "notes" => App::Notes,
+            "files" => App::Files,
+            "clock" | "monitor" => App::Monitor,
+            "settings" => App::Settings,
+            "help" => App::Help,
+            "home" => App::Home,
             _ => return false,
         };
         true
     }
-    pub fn close_app(&mut self) {
-        self.app = None;
+    pub fn handle_command(&mut self, c: &UiCommand) {
+        match c {
+            UiCommand::OpenApp(n) => {
+                self.open_app(n);
+            }
+            UiCommand::CloseApp => self.app = App::Home,
+            _ => {}
+        }
     }
-    pub fn current_app(&self) -> Option<App> {
+    pub fn close_app(&mut self) {
+        self.app = App::Home
+    }
+    pub fn current_app(&self) -> App {
         self.app
     }
     pub fn palette(&self) -> Option<&str> {
-        self.palette.as_deref()
+        Some(&self.palette)
     }
-    pub fn set_palette(&mut self, value: Option<alloc::string::String>) {
-        self.palette = value;
+    pub fn set_palette(&mut self, p: Option<String>) {
+        self.palette = p.unwrap_or_default()
     }
-    pub fn append_palette(&mut self, ch: char) {
-        if let Some(value) = &mut self.palette {
-            value.push(ch);
-        }
+    pub fn append_palette(&mut self, c: char) {
+        self.palette.push(c)
     }
-    pub fn set_volume(&mut self, value: u8) {
-        self.volume = value.min(100);
+    pub fn set_volume(&mut self, v: u8) {
+        self.volume = v.min(100)
     }
-    pub fn add_note(&mut self, value: &str) {
-        if !self.notes.is_empty() {
-            self.notes.push('\n');
-        }
-        self.notes.push_str(value);
+    pub fn add_note(&mut self, n: &str) {
+        self.notes.push(n.into())
     }
-    pub fn confirm_answer_at(&self, x: i32, y: i32, width: i32, height: i32) -> Option<Event> {
-        let card = self.cards.last()?;
-        let Card::Confirm { call_id, .. } = &card.card else {
-            return None;
-        };
-        let left = width - 430 + 24;
-        let top = height / 2 + 32;
-        if (top..top + 48).contains(&y) && (left..left + 145).contains(&x) {
+    fn log(&mut self, a: String, b: String) {
+        self.activity.insert(
+            0,
+            Activity {
+                first: a,
+                second: b,
+            },
+        );
+        self.activity.truncate(50)
+    }
+    pub fn confirm_answer_at(&self, x: i32, y: i32, w: i32, h: i32) -> Option<Event> {
+        let c = self.confirm.as_ref()?;
+        let left = (w - 40) / 2 + 2;
+        let top = (h - 9) / 2 + 7;
+        if y == top && (left..left + 4).contains(&x) {
             Some(Event::ConfirmAnswer {
-                call_id: *call_id,
+                call_id: c.call_id,
                 yes: true,
             })
-        } else if (top..top + 48).contains(&y) && (left + 166..left + 311).contains(&x) {
+        } else if y == top && (left + 8..left + 12).contains(&x) {
             Some(Event::ConfirmAnswer {
-                call_id: *call_id,
+                call_id: c.call_id,
                 yes: false,
             })
         } else {
             None
         }
     }
-    pub fn animating(&self, now_ns: u64) -> bool {
-        self.cards
-            .last()
-            .is_some_and(|card| now_ns.saturating_sub(card.born_ns) < 240_000_000)
-    }
-    pub fn screen_description(&self) -> alloc::string::String {
-        use alloc::format;
-        let mode = match self.listen {
-            ListenState::Idle => "idle",
-            ListenState::Listening => "listening",
-            ListenState::Thinking => "thinking",
-            ListenState::Speaking => "speaking",
-        };
-        if let Some(app) = self.app {
-            let name = match app {
-                App::Notes => "Notes",
-                App::Files => "Files",
-                App::Monitor => "Monitor",
-                App::Clock => "Clock",
-                App::Settings => "Settings",
-            };
-            return format!("{name} app open; voice state {mode}");
+    pub fn confirm_answer_key(&self, key: u8) -> Option<Event> {
+        let c = self.confirm.as_ref()?;
+        match key.to_ascii_lowercase() {
+            b'y' => Some(Event::ConfirmAnswer {
+                call_id: c.call_id,
+                yes: true,
+            }),
+            b'n' => Some(Event::ConfirmAnswer {
+                call_id: c.call_id,
+                yes: false,
+            }),
+            _ => None,
         }
-        format!(
-            "AION home; voice state {mode}; network {}",
-            if matches!(self.net, NetState::Online { .. }) {
-                "online"
-            } else {
-                "offline"
-            }
-        )
     }
-    pub fn on_event(&mut self, event: &Event, now_ns: u64) {
-        match event {
+    pub fn on_event(&mut self, e: &Event, now: u64) {
+        match e {
             Event::Listening(s) => self.listen = *s,
-            Event::MicLevel(level) => self.mic_level = (*level).min(100),
-            Event::Net(state) => self.net = *state,
+            Event::MicLevel(v) => self.mic_level = (*v).min(100),
+            Event::Net(n) => self.net = *n,
             Event::Transcript { text, is_final } => {
-                self.transcript = Some((text.clone(), *is_final, now_ns))
+                self.transcript = text.clone();
+                if *is_final {
+                    self.log("Voice".into(), format!("\"{}\"", text))
+                }
             }
-            Event::ToolFinished { result, .. } => {
-                self.last_tool = alloc::format!("{}: {}", self.last_tool, result.text);
-                if let Some(card) = &result.card {
-                    self.cards.push(UiCard {
-                        card: card.clone(),
-                        born_ns: now_ns,
-                    });
-                    if self.cards.len() > 4 {
-                        self.cards.remove(0);
-                    }
-                } else if let Some(UiCard {
-                    card: Card::Text { title, body },
-                    born_ns,
-                }) = self.cards.last_mut()
-                {
-                    if title == "TOOL RUNNING" {
-                        *title = alloc::string::String::from("TOOL COMPLETE");
-                        *body = result.text.clone();
-                        *born_ns = now_ns;
+            Event::PaletteText(s) => self.log("Palette".into(), s.clone()),
+            Event::ToolStarted(c) => {
+                self.log(format!("{:?} {}", c.source, c.name), c.args_json.clone());
+                if c.name == "take_note" {
+                    if let Ok(aion_abi::json::Value::Object(f)) =
+                        aion_abi::json::parse(&c.args_json)
+                    {
+                        if let Some((_, aion_abi::json::Value::String(n))) =
+                            f.iter().find(|(k, _)| k == "text")
+                        {
+                            self.add_note(n)
+                        }
                     }
                 }
             }
+            Event::ToolFinished { id, result } => {
+                self.log(format!("Tool {}", id), result.text.clone());
+                if self.app == App::Files {
+                    self.files = result.text.lines().map(String::from).collect();
+                }
+                if let Some(Card::Confirm { call_id, body, .. }) = &result.card {
+                    self.confirm = Some(Confirm {
+                        call_id: *call_id,
+                        question: body.clone(),
+                    })
+                }
+            }
+            Event::ConfirmAnswer { .. } => self.confirm = None,
             Event::Notify { title, body } => {
-                if title.contains("COUNTERS") {
-                    self.rx_bytes = parse_metric(body, "RX=");
-                    self.tx_bytes = parse_metric(body, "TX=");
-                } else if title.contains("NIC") || title.contains("NET") {
-                    self.nic = title.clone();
-                    self.mac = body.clone();
-                } else if title.contains("VOICEOS") || title.contains("MCP") {
-                    self.voiceos = alloc::format!("{}: {}", title, body);
-                } else if title.contains("AUDIO") || title.contains("MIC") {
-                    self.audio = alloc::format!("{}: {}", title, body);
-                } else if title.contains("STT") {
-                    self.stt = alloc::format!("{}: {}", title, body);
-                } else if title.contains("MEM") {
-                    self.memory = alloc::format!("{}: {}", title, body);
+                self.toast = Some((format!("{}: {}", title, body), now));
+                let t = title.to_ascii_uppercase();
+                if t.contains("NET") || t.contains("NIC") {
+                    self.nic = body.clone()
                 }
-                self.toast = Some((title.clone(), body.clone(), now_ns))
-            }
-            Event::ToolStarted(call) => {
-                self.last_tool = alloc::format!("Running {}", call.name);
-                if call.name == "take_note"
-                    && let Ok(aion_abi::json::Value::Object(fields)) =
-                        aion_abi::json::parse(&call.args_json)
-                    && let Some((_, aion_abi::json::Value::String(note))) =
-                        fields.iter().find(|(name, _)| name == "text")
-                {
-                    self.add_note(note);
+                if t.contains("VOICEOS") {
+                    self.voiceos = body.clone()
                 }
-                self.cards.push(UiCard {
-                    card: Card::Text {
-                        title: alloc::string::String::from("TOOL RUNNING"),
-                        body: call.name.clone(),
-                    },
-                    born_ns: now_ns,
-                });
-                if self.cards.len() > 4 {
-                    self.cards.remove(0);
+                if t.contains("AUDIO") {
+                    self.audio = body.clone()
+                }
+                if t.contains("STT") {
+                    self.stt = body.clone()
+                }
+                if t.contains("MEM") {
+                    self.memory = body.clone()
+                }
+                if t.contains("COUNTERS") {
+                    self.rx_bytes = metric(body, "RX=");
+                    self.tx_bytes = metric(body, "TX=")
                 }
             }
             Event::Pointer { dx, dy, .. } => {
-                self.pointer.0 = self.pointer.0.saturating_add(*dx);
-                self.pointer.1 = self.pointer.1.saturating_add(*dy);
+                self.pointer.0 = self.pointer.0.saturating_add_signed(*dx as isize);
+                self.pointer.1 = self.pointer.1.saturating_add_signed(*dy as isize)
             }
+            Event::UiCommand(c) => self.handle_command(c),
             _ => {}
         }
     }
-    /// Draws a complete frame and returns the screen area changed by this UI.
-    pub fn render(&self, now_ns: u64, c: &mut Canvas) -> Vec<Rect> {
-        let w = c.width as i32;
-        let h = c.height as i32;
-        c.clear(0xff0b0e18);
-        if let Some(app) = self.app {
-            let title = match app {
-                App::Notes => "NOTES",
-                App::Files => "FILES",
-                App::Monitor => "MONITOR",
-                App::Clock => "CLOCK",
-                App::Settings => "SETTINGS",
-            };
-            c.rounded_rect(
-                Rect {
-                    x: 40,
-                    y: 36,
-                    w: w - 80,
-                    h: h - 72,
-                },
-                30,
-                0xff121827,
-            );
-            c.text(86, 112, title, 28, 0xfff4f6fc);
-            c.text(
-                86,
-                160,
-                "Say a command or press Escape to return",
-                20,
-                0xffa6b1c8,
-            );
-            match app {
-                App::Notes => {
-                    c.rounded_rect(
-                        Rect {
-                            x: 86,
-                            y: 205,
-                            w: w - 172,
-                            h: h - 280,
-                        },
-                        18,
-                        0xff0d1320,
-                    );
-                    c.text_wrapped(112, 246, &self.notes, w - 224, 20, 0xffdce4f5);
-                }
-                App::Monitor => {
-                    c.text_ellipsis(86, 235, &self.nic, w - 172, 20, 0xffdce4f5);
-                    c.text_ellipsis(86, 278, &self.mac, w - 172, 20, 0xffa6b1c8);
-                    c.text_ellipsis(86, 321, &self.voiceos, w - 172, 20, 0xffdce4f5);
-                    c.text_ellipsis(86, 364, &self.audio, w - 172, 20, 0xffdce4f5);
-                    c.text_ellipsis(86, 407, &self.stt, w - 172, 20, 0xffdce4f5);
-                    c.text_ellipsis(86, 450, &self.memory, w - 172, 20, 0xffa6b1c8);
-                    let counters = match (self.rx_bytes, self.tx_bytes) {
-                        (Some(rx), Some(tx)) => {
-                            alloc::format!("Network RX {} / TX {} bytes", rx, tx)
-                        }
-                        _ => alloc::string::String::from("Network counters unavailable"),
-                    };
-                    c.text(86, 493, &counters, 20, 0xffa6b1c8);
-                }
-                App::Settings => {
-                    c.text(
-                        86,
-                        235,
-                        &alloc::format!("Speaker volume: {}%", self.volume),
-                        22,
-                        0xffdce4f5,
-                    );
-                    c.rounded_rect(
-                        Rect {
-                            x: 86,
-                            y: 265,
-                            w: (w - 172).max(1),
-                            h: 22,
-                        },
-                        11,
-                        0xff273149,
-                    );
-                    c.rounded_rect(
-                        Rect {
-                            x: 86,
-                            y: 265,
-                            w: (w - 172).max(1) * self.volume as i32 / 100,
-                            h: 22,
-                        },
-                        11,
-                        0xff69d8ff,
-                    );
-                    c.text(86, 330, "Click the slider to set volume", 18, 0xffa6b1c8);
-                }
-                App::Clock => {
-                    let secs = now_ns / 1_000_000_000;
-                    c.text(
-                        86,
-                        270,
-                        &alloc::format!(
-                            "Uptime {:02}:{:02}:{:02}",
-                            secs / 3600,
-                            (secs / 60) % 60,
-                            secs % 60
-                        ),
-                        36,
-                        0xffdce4f5,
-                    );
-                }
-                App::Files => c.text(
-                    86,
-                    235,
-                    "Files are available through VoiceOS tools",
-                    20,
-                    0xffdce4f5,
-                ),
-            }
-            c.circle(w - 130, h - 130, 52, 0xff344a83);
-            return vec![Rect { x: 0, y: 0, w, h }];
+    pub fn screen_description(&self) -> String {
+        format!(
+            "AION {:?}; voice {:?}; network {:?}",
+            self.app, self.listen, self.net
+        )
+    }
+    pub fn cycle_app(&mut self) {
+        self.app = match self.app {
+            App::Home => App::Notes,
+            App::Notes => App::Files,
+            App::Files => App::Monitor,
+            App::Monitor => App::Settings,
+            App::Settings => App::Help,
+            App::Help => App::Home,
         }
-        // Subtle ambient color fields establish depth without a blur pass.
-        c.radial_glow(w / 2, h / 2, h / 2, 0x17275a, 45);
-        let orb = w.min(h) * 22 / 100;
-        let (rgb, alpha) = match self.listen {
-            ListenState::Idle => (0x7185ff, 75),
-            ListenState::Listening => (0x54d9ff, 130),
-            ListenState::Thinking => (0xa07bff, 100),
-            ListenState::Speaking => (0x67f0c4, 120),
+    }
+    pub fn draw(&self, g: &mut Grid, now: u64) {
+        g.fill(b' ', 15, 0);
+        let (cols, rows) = (g.cols, g.rows);
+        if cols == 0 || rows < 2 {
+            return;
+        }
+        let clk = format!(
+            "{:02}:{:02}:{:02}",
+            (self.uptime / 3600) % 24,
+            (self.uptime / 60) % 60,
+            self.uptime % 60
+        );
+        let net = match self.net {
+            NetState::Offline => "OFFLINE".into(),
+            NetState::Connecting => "CONNECTING".into(),
+            NetState::Online { ip } => format!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3]),
         };
-        c.radial_glow(w / 2, h * 42 / 100, orb * 2, rgb, alpha);
-        c.circle(w / 2, h * 42 / 100, orb, 0xff171d35);
-        c.circle(w / 2, h * 42 / 100, orb * 9 / 10, 0xff26345f);
-        c.circle(w / 2, h * 42 / 100, orb * 7 / 10, 0xff425fa7);
-        c.circle(w / 2, h * 42 / 100, orb / 2, 0xff91b7ff);
-        // status pill and mic meter
-        c.rounded_rect(
-            Rect {
-                x: 32,
-                y: 28,
-                w: 220,
-                h: 48,
-            },
-            24,
-            0xff171d2b,
-        );
-        let online = matches!(self.net, NetState::Online { .. });
-        c.circle(56, 52, 6, if online { 0xff55ddb0 } else { 0xffffb86b });
-        let net_label = match self.net {
-            NetState::Offline => "OFFLINE",
-            NetState::Connecting => "CONNECTING",
-            NetState::Online { .. } => "ONLINE",
+        let st = format!(" AION 0.1   {}   NET: {}   MIC: ", clk, net);
+        g.put_str(0, 0, &st, 15, 1);
+        g.meter(st.len(), 0, 10, self.mic_level, 10, 1);
+        let tail = format!("   VOICEOS: {}   VOL: {}%", self.voiceos, self.volume);
+        g.put_str(cols.saturating_sub(tail.len()), 0, &tail, 15, 1);
+        if let Some((t, born)) = &self.toast {
+            if now.saturating_sub(*born) < 5_000_000_000 {
+                g.put_str(
+                    st.len() + 11,
+                    0,
+                    &clip(t, cols.saturating_sub(st.len() + 11)),
+                    0,
+                    14,
+                )
+            }
+        }
+        let lw = cols.saturating_sub(3) * 2 / 3;
+        let rx = lw + 1;
+        let h = rows.saturating_sub(2);
+        let l = Rect {
+            x: 0,
+            y: 1,
+            w: lw,
+            h,
         };
-        c.text(74, 57, net_label, 15, 0xffdce4f5);
-        c.fill_rect(
-            Rect {
-                x: 78,
-                y: 47,
-                w: 100,
-                h: 8,
-            },
-            if online { 0xff55ddb0 } else { 0xff657087 },
-        );
-        c.rounded_rect(
-            Rect {
-                x: w - 210,
-                y: 28,
-                w: 178,
-                h: 48,
-            },
-            24,
-            0xff171d2b,
-        );
-        c.rounded_rect(
-            Rect {
-                x: w - 194,
-                y: 47,
-                w: 140 * self.mic_level as i32 / 100,
-                h: 10,
-            },
-            5,
-            0xff69d8ff,
-        );
-        let state_label = match self.listen {
-            ListenState::Idle => "READY",
-            ListenState::Listening => "LISTENING",
-            ListenState::Thinking => "THINKING",
-            ListenState::Speaking => "SPEAKING",
+        let r = Rect {
+            x: rx,
+            y: 1,
+            w: cols.saturating_sub(rx),
+            h,
         };
-        c.text(
-            w / 2 - 36,
-            h * 42 / 100 + orb + 34,
-            state_label,
-            20,
-            0xffdce4f5,
-        );
-        // Large system-health panel, kept on the idle screen for room viewing.
-        let px = 40;
-        let py = 112;
-        let pw = (w / 3).max(300).min(w - 80);
-        c.rounded_rect(
-            Rect {
-                x: px,
-                y: py,
-                w: pw,
-                h: 340,
-            },
-            22,
-            0xe9161e2d,
-        );
-        c.text(px + 24, py + 42, "SYSTEM HEALTH", 20, 0xfff4f6fc);
-        let ip = match self.net {
-            NetState::Online { ip } => alloc::format!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3]),
-            NetState::Connecting => alloc::string::String::from("Connecting"),
-            NetState::Offline => alloc::string::String::from("Offline"),
+        g.frame(l, true, name(self.app));
+        g.frame(r, false, "ACTIVITY");
+        self.draw_app(g, l);
+        let mut y = 2;
+        for a in self.activity.iter().take(h.saturating_sub(2) / 2) {
+            if y + 1 >= r.y + r.h - 1 {
+                break;
+            }
+            g.put_str(rx + 1, y, &clip(&a.first, r.w.saturating_sub(2)), 7, 0);
+            y += 1;
+            g.put_str(rx + 1, y, &clip(&a.second, r.w.saturating_sub(2)), 8, 0);
+            y += 1
+        }
+        let cy = rows - 1;
+        g.hline(0, cy, cols, b' ', 0, 7);
+        let (label, fg) = match self.listen {
+            ListenState::Idle => ("[ IDLE ]", 0),
+            ListenState::Listening => ("[ LISTENING ]", 10),
+            ListenState::Thinking => ("[ THINKING ]", 14),
+            ListenState::Speaking => ("[ SPEAKING ]", 11),
         };
-        c.text_ellipsis(
-            px + 24,
-            py + 82,
-            &alloc::format!("{}  {}", self.nic, ip),
-            pw - 48,
-            16,
-            0xffdce4f5,
+        g.put_str(1, cy, label, fg, 7);
+        let px = label.len() + 3;
+        g.put_str(px, cy, "> ", 0, 7);
+        let hints = " F1 HELP   F2 APPS   F12 CONSOLE ";
+        let cap = cols.saturating_sub(px + 2 + hints.len());
+        g.put_str(px + 2, cy, &clip(&self.palette, cap), 0, 7);
+        g.put_cp437(
+            (px + 2 + self.palette.len()).min(cols.saturating_sub(hints.len() + 1)),
+            cy,
+            0xdb,
+            0,
+            7,
         );
-        c.text_ellipsis(px + 24, py + 116, &self.mac, pw - 48, 15, 0xffa6b1c8);
-        c.text_ellipsis(px + 24, py + 158, &self.audio, pw - 48, 16, 0xffdce4f5);
-        c.text_ellipsis(px + 24, py + 194, &self.voiceos, pw - 48, 16, 0xffdce4f5);
-        c.text_ellipsis(px + 24, py + 236, &self.stt, pw - 48, 15, 0xffa6b1c8);
-        c.text_ellipsis(px + 24, py + 273, &self.memory, pw - 48, 15, 0xffa6b1c8);
-        c.text_ellipsis(px + 24, py + 311, &self.last_tool, pw - 48, 15, 0xffdce4f5);
-        if let Some(palette) = &self.palette {
-            c.rounded_rect(
-                Rect {
-                    x: w / 4,
-                    y: h / 5,
-                    w: w / 2,
-                    h: 230,
-                },
-                20,
-                0xf0253046,
-            );
-            c.text(w / 4 + 24, h / 5 + 40, "COMMAND", 16, 0xff69d8ff);
-            c.text_ellipsis(w / 4 + 24, h / 5 + 76, palette, w / 2 - 48, 22, 0xfff4f6fc);
-            let mut shown = 0;
-            for spec in aion_abi::tools::TOOL_SPECS {
-                if palette.is_empty() || spec.name.contains(palette.as_str()) {
-                    c.text(
-                        w / 4 + 24,
-                        h / 5 + 112 + shown * 25,
-                        spec.name,
-                        15,
-                        0xffa6b1c8,
-                    );
-                    shown += 1;
-                    if shown == 4 {
-                        break;
+        g.put_str(cols.saturating_sub(hints.len()), cy, hints, 0, 7);
+        let (mx, my) = self.pointer;
+        if let Some(mut c) = g.get(mx, my) {
+            core::mem::swap(&mut c.fg, &mut c.bg);
+            g.put_cp437(mx, my, c.ch, c.fg, c.bg)
+        }
+        if let Some(c) = &self.confirm {
+            self.draw_confirm(g, c)
+        }
+    }
+    fn draw_app(&self, g: &mut Grid, r: Rect) {
+        if r.w < 4 || r.h < 4 {
+            return;
+        }
+        let (x, y, w) = (r.x + 2, r.y + 2, r.w.saturating_sub(4));
+        match self.app {
+            App::Home => {
+                let art = [
+                    " XX   XX  XXXX  XXXX  XXXX ",
+                    "X  X X  X X  X X  X X  X ",
+                    "XXXX X  X XXXX XXXX X  X ",
+                    "X  X X  X X    X  X X  X ",
+                    "X  X X  X X    X  X XXXX ",
+                ];
+                let ox = x + w.saturating_sub(art[0].len()) / 2;
+                for (i, line) in art.iter().enumerate() {
+                    for (dx, ch) in line.bytes().enumerate() {
+                        g.put_cp437(ox + dx, y + i, if ch == b'X' { 0xdb } else { b' ' }, 10, 0);
                     }
                 }
-            }
-        }
-        c.circle(self.pointer.0, self.pointer.1, 7, 0xffffffff);
-        if let Some((text, is_final, _)) = &self.transcript {
-            c.rounded_rect(
-                Rect {
-                    x: w / 2 - 300,
-                    y: h * 68 / 100,
-                    w: 600,
-                    h: 70,
-                },
-                18,
-                0xc91b2234,
-            );
-            c.text_ellipsis(
-                w / 2 - 270,
-                h * 68 / 100 + 43,
-                text,
-                540,
-                20,
-                if *is_final { 0xfff4f6fc } else { 0xffa6afc2 },
-            );
-        }
-        if !self.cards.is_empty() {
-            let card = &self.cards[self.cards.len() - 1];
-            let age = (now_ns.saturating_sub(card.born_ns) / 1_000_000).min(240) as i32;
-            let x = w - 430 + (240 - age);
-            c.rounded_rect(
-                Rect {
+                g.put_str(x, y + 7, "Say \"AION\" or type a command below.", 15, 0);
+                g.put_str(
                     x,
-                    y: h / 2 - 100,
-                    w: 390,
-                    h: 200,
-                },
-                24,
-                0xf01b2232,
-            );
-            let (title, body) = match &card.card {
-                Card::Text { title, body } | Card::Confirm { title, body, .. } => {
-                    (title.as_str(), body.as_str())
+                    y + 9,
+                    "VoiceOS: aion-voiceos-bridge --serial 127.0.0.1:7778",
+                    7,
+                    0,
+                );
+                g.put_str(x, y + 11, &format!("Last: {}", self.transcript), 11, 0)
+            }
+            App::Notes => {
+                if self.notes.is_empty() {
+                    g.put_str(x, y, "No notes. Say 'take a note ...'", 7, 0)
                 }
-                Card::List { title, items } => (
-                    title.as_str(),
-                    items.first().map(|s| s.as_str()).unwrap_or(""),
-                ),
-            };
-            c.text(x + 24, h / 2 - 45, title, 20, 0xfff4f6fc);
-            c.text(x + 24, h / 2 - 10, body, 15, 0xffc3cadd);
-            if let Card::Confirm { .. } = &card.card {
-                c.rounded_rect(
-                    Rect {
-                        x: x + 24,
-                        y: h / 2 + 32,
-                        w: 145,
-                        h: 48,
-                    },
-                    14,
-                    0xff236c61,
-                );
-                c.rounded_rect(
-                    Rect {
-                        x: x + 190,
-                        y: h / 2 + 32,
-                        w: 145,
-                        h: 48,
-                    },
-                    14,
-                    0xff56344c,
-                );
-                c.text(x + 74, h / 2 + 62, "YES", 15, 0xfff4f6fc);
-                c.text(x + 241, h / 2 + 62, "NO", 15, 0xfff4f6fc);
+                for (i, s) in self.notes.iter().enumerate() {
+                    g.put_str(x, y + i, &format!("{}. {}", i + 1, s), 15, 0)
+                }
+            }
+            App::Files => {
+                g.put_str(x, y, "NAME.EXT          SIZE", 15, 0);
+                for (i, s) in self.files.iter().enumerate() {
+                    g.put_str(x, y + i + 1, s, 7, 0)
+                }
+            }
+            App::Monitor => {
+                let lines = [
+                    format!("Uptime: {} seconds", self.uptime),
+                    format!("Memory: {}", self.memory),
+                    "Heap: --".into(),
+                    format!("PCI devices: {}", self.pci_count),
+                    format!("NIC: {}", self.nic),
+                    format!("RX/TX: {}/{} bytes", self.rx_bytes, self.tx_bytes),
+                    format!("Audio: {}", self.audio),
+                    format!("Mic level: {}%", self.mic_level),
+                    format!("STT: {}", self.stt),
+                    "MCP channel: COM2".into(),
+                ];
+                for (i, s) in lines.iter().enumerate() {
+                    g.put_str(x, y + i, s, 7, 0)
+                }
+            }
+            App::Settings => {
+                g.put_str(x, y, "Volume:", 15, 0);
+                g.meter(x + 8, y, 10, self.volume, 10, 0);
+                g.put_str(x + 20, y, &format!("{}%  (-/+)", self.volume), 15, 0);
+                g.put_str(x, y + 2, &format!("Mode: {}", self.mode), 7, 0);
+                g.put_str(
+                    x,
+                    y + 4,
+                    &format!("Voice templates: {} recorded  (T to train)", self.templates),
+                    7,
+                    0,
+                )
+            }
+            App::Help => {
+                let lines = [
+                    "F1 HELP   F2 APPS   Esc HOME   F12 CONSOLE",
+                    "Say: \"open notes\", \"open files\", \"status\"",
+                    "Tools: take_note  list_dir  open_app  status",
+                    "Click an app name to open it:",
+                ];
+                for (i, s) in lines.iter().enumerate() {
+                    g.put_str(x, y + i, s, 7, 0)
+                }
+                for (i, s) in ["HOME", "NOTES", "FILES", "MONITOR", "SETTINGS", "HELP"]
+                    .iter()
+                    .enumerate()
+                {
+                    g.put_str(x, y + 5 + i, s, 11, 0)
+                }
             }
         }
-        if let Some((title, body, born)) = &self.toast {
-            if now_ns.saturating_sub(*born) < 4_000_000_000 {
-                let tw = 360;
-                let tx = (w - tw) / 2;
-                c.rounded_rect(
-                    Rect {
-                        x: tx,
-                        y: 92,
-                        w: tw,
-                        h: 82,
-                    },
-                    18,
-                    0xf0253046,
-                );
-                c.text(tx + 18, 122, title, 20, 0xfff4f6fc);
-                c.text(tx + 18, 151, body, 15, 0xffc3cadd);
-            }
+    }
+    fn draw_confirm(&self, g: &mut Grid, c: &Confirm) {
+        let (w, h) = (40.min(g.cols), 9.min(g.rows));
+        if w < 8 || h < 5 {
+            return;
         }
-        vec![Rect { x: 0, y: 0, w, h }]
+        let r = Rect {
+            x: (g.cols - w) / 2,
+            y: (g.rows - h) / 2,
+            w,
+            h,
+        };
+        for yy in r.y..r.y + r.h {
+            g.hline(r.x, yy, r.w, b' ', 15, 4)
+        }
+        g.frame(r, true, "CONFIRM");
+        g.put_str(r.x + 2, r.y + 2, &clip(&c.question, w - 4), 15, 4);
+        g.put_str(r.x + 2, r.y + h - 2, "[Y] Yes   [N] No", 15, 4)
     }
 }
-
+fn metric(s: &str, p: &str) -> u64 {
+    s.split_whitespace()
+        .find_map(|v| v.strip_prefix(p)?.parse().ok())
+        .unwrap_or(0)
+}
+fn clip(s: &str, n: usize) -> String {
+    s.chars()
+        .take(n)
+        .map(|c| if c.is_ascii() { c } else { '?' })
+        .collect()
+}
+fn name(a: App) -> &'static str {
+    match a {
+        App::Home => "HOME",
+        App::Notes => "NOTES",
+        App::Files => "FILES",
+        App::Monitor => "MONITOR",
+        App::Settings => "SETTINGS",
+        App::Help => "HELP",
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, path::PathBuf};
-
-    fn crc32(data: &[u8]) -> u32 {
-        let mut crc = !0u32;
-        for b in data {
-            crc ^= *b as u32;
-            for _ in 0..8 {
-                crc = (crc >> 1) ^ (0xedb88320 & (0u32.wrapping_sub(crc & 1)));
-            }
+    #[test]
+    fn frame_title_and_edges() {
+        let mut g = Grid::new(12, 5);
+        g.fill(32, 15, 0);
+        g.frame(
+            Rect {
+                x: 1,
+                y: 1,
+                w: 10,
+                h: 3,
+            },
+            true,
+            "T",
+        );
+        assert_eq!(g.get(1, 1).unwrap().ch, 0xc9);
+        assert_eq!(g.get(10, 1).unwrap().ch, 0xbb);
+        assert_eq!(g.get(1, 3).unwrap().ch, 0xc8);
+        assert_eq!(g.get(10, 3).unwrap().ch, 0xbc);
+        assert_eq!(g.get(4, 1).unwrap().ch, b'T')
+    }
+    #[test]
+    fn meter_rounding() {
+        let mut g = Grid::new(5, 1);
+        g.meter(0, 0, 5, 50, 15, 0);
+        assert_eq!(
+            g.cells.iter().map(|c| c.ch).collect::<Vec<_>>(),
+            [0xdb, 0xdb, 0xb1, 0xb0, 0xb0]
+        )
+    }
+    #[test]
+    fn clipping() {
+        let mut g = Grid::new(3, 2);
+        g.put_str(1, 0, "éZ", 15, 0);
+        assert_eq!(g.get(1, 0).unwrap().ch, b'?');
+        assert_eq!(g.get(2, 0).unwrap().ch, b'Z');
+        g.put_cp437(0, 2, 88, 1, 0);
+        assert_eq!(g.get(0, 1).unwrap(), Cell::default())
+    }
+    #[test]
+    fn renderer_spans() {
+        let mut g = Grid::new(2, 1);
+        g.put_cp437(1, 0, 88, 15, 0);
+        let mut p = Grid::new(2, 1);
+        let mut o = vec![0; 256];
+        assert_eq!(
+            render(&g, &mut p, 1, &mut o, 16, (0, 0)),
+            vec![RowSpan {
+                y: 0,
+                x: 1,
+                width: 1
+            }]
+        );
+        assert!(render(&g, &mut p, 1, &mut o, 16, (0, 0)).is_empty())
+    }
+    #[test]
+    fn snapshots() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build/ui-snapshots");
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, w, h, s) in [
+            ("g6-1024x768", 1024usize, 768usize, 1usize),
+            ("g6-1920x1080", 1920, 1080, 2),
+        ] {
+            let (c, r) = (w / (8 * s), h / (16 * s));
+            let mut g = Grid::new(c, r);
+            Ui::default().draw(&mut g, 0);
+            let mut p = Grid::new(c, r);
+            let mut out = vec![0; w * h];
+            render(
+                &g,
+                &mut p,
+                s,
+                &mut out,
+                w,
+                ((w - c * 8 * s) / 2, (h - r * 16 * s) / 2),
+            );
+            std::fs::write(dir.join(format!("{name}.png")), png(w, h, &out)).unwrap()
         }
-        !crc
     }
-    fn chunk(out: &mut Vec<u8>, name: &[u8; 4], data: &[u8]) {
-        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-        out.extend_from_slice(name);
-        out.extend_from_slice(data);
-        let start = out.len() - data.len() - 4;
-        out.extend_from_slice(&crc32(&out[start..]).to_be_bytes());
-    }
-    fn png(c: &Canvas) -> Vec<u8> {
-        let mut raw = Vec::with_capacity((c.width * 4 + 1) * c.height);
-        for y in 0..c.height {
+    fn png(w: usize, h: usize, p: &[u32]) -> Vec<u8> {
+        let mut raw = Vec::with_capacity((w * 3 + 1) * h);
+        for y in 0..h {
             raw.push(0);
-            for x in 0..c.width {
-                raw.extend_from_slice(&c.pixels[y * c.stride + x].to_be_bytes());
+            for x in 0..w {
+                let v = p[y * w + x];
+                raw.extend_from_slice(&[(v >> 16) as u8, (v >> 8) as u8, v as u8])
             }
         }
-        let mut z = vec![0x78, 0x01];
-        let mut pos = 0;
-        while pos < raw.len() {
-            let n = (raw.len() - pos).min(65535);
-            z.push(if pos + n == raw.len() { 1 } else { 0 });
+        let mut z = vec![0x78, 1];
+        let mut i = 0;
+        while i < raw.len() {
+            let n = (raw.len() - i).min(65535);
+            z.push((i + n == raw.len()) as u8);
             z.extend_from_slice(&(n as u16).to_le_bytes());
             z.extend_from_slice(&(!(n as u16)).to_le_bytes());
-            z.extend_from_slice(&raw[pos..pos + n]);
-            pos += n;
+            z.extend_from_slice(&raw[i..i + n]);
+            i += n
         }
-        let mut a = 1u32;
-        let mut b = 0u32;
-        for x in &raw {
-            a = (a + *x as u32) % 65521;
+        let (mut a, mut b) = (1u32, 0u32);
+        for byte in &raw {
+            a = (a + *byte as u32) % 65521;
             b = (b + a) % 65521;
         }
         z.extend_from_slice(&((b << 16) | a).to_be_bytes());
         let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
-        let mut ihdr = Vec::new();
-        ihdr.extend_from_slice(&(c.width as u32).to_be_bytes());
-        ihdr.extend_from_slice(&(c.height as u32).to_be_bytes());
-        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
-        chunk(&mut out, b"IHDR", &ihdr);
+        let mut ih = Vec::new();
+        ih.extend_from_slice(&(w as u32).to_be_bytes());
+        ih.extend_from_slice(&(h as u32).to_be_bytes());
+        ih.extend_from_slice(&[8, 2, 0, 0, 0]);
+        chunk(&mut out, b"IHDR", &ih);
         chunk(&mut out, b"IDAT", &z);
         chunk(&mut out, b"IEND", &[]);
         out
     }
-    fn snapshot(name: &str, ui: &Ui, now: u64) {
-        let mut c = Canvas::new(960, 540);
-        ui.render(now, &mut c);
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../build/ui-snapshots");
-        fs::create_dir_all(&path).expect("snapshot directory");
-        fs::write(path.join(format!("{name}.png")), png(&c)).expect("write snapshot");
-    }
-    #[test]
-    fn clips_and_blends() {
-        let mut c = Canvas::new(8, 8);
-        c.fill_rect(
-            Rect {
-                x: -3,
-                y: -3,
-                w: 6,
-                h: 6,
-            },
-            0xffff0000,
-        );
-        assert_eq!(c.pixels[0], 0xffff0000);
-        assert_eq!(c.pixels[7], 0xff000000);
-    }
-    #[test]
-    fn renders_frame() {
-        let mut c = Canvas::new(640, 360);
-        Ui::default().render(0, &mut c);
-        assert_eq!(c.pixels.len(), 640 * 360);
-        assert!(c.pixels.iter().any(|p| *p != 0xff0b0e18));
-    }
-    #[test]
-    fn emits_png_snapshots_for_ui_states() {
-        snapshot("idle", &Ui::default(), 0);
-        let mut listening = Ui::default();
-        listening.listen = ListenState::Listening;
-        listening.mic_level = 63;
-        snapshot("listening", &listening, 1_000_000_000);
-        let mut thinking = Ui::default();
-        thinking.listen = ListenState::Thinking;
-        snapshot("thinking", &thinking, 2_000_000_000);
-        let mut card = Ui::default();
-        card.cards.push(UiCard {
-            card: Card::Confirm {
-                title: "Confirm".into(),
-                body: "Continue?".into(),
-                call_id: 1,
-            },
-            born_ns: 0,
-        });
-        snapshot("confirm", &card, 1_000_000_000);
-        let mut offline = Ui::default();
-        offline.net = NetState::Offline;
-        snapshot("offline", &offline, 0);
+    fn chunk(o: &mut Vec<u8>, k: &[u8; 4], d: &[u8]) {
+        o.extend_from_slice(&(d.len() as u32).to_be_bytes());
+        o.extend_from_slice(k);
+        o.extend_from_slice(d);
+        let mut c = 0xffff_ffffu32;
+        for b in k.iter().chain(d) {
+            c ^= *b as u32;
+            for _ in 0..8 {
+                c = if c & 1 != 0 {
+                    (c >> 1) ^ 0xedb88320
+                } else {
+                    c >> 1
+                }
+            }
+        }
+        o.extend_from_slice(&(!c).to_be_bytes())
     }
 }
