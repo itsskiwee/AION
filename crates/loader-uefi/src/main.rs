@@ -82,6 +82,7 @@ fn configure_framebuffer() -> Option<FramebufferInfo> {
             (1600, 900),
             (1366, 768),
             (1280, 720),
+            (1024, 768),
         ];
         let mut best_score = usize::MAX;
         for mode in gop.modes() {
@@ -176,8 +177,8 @@ unsafe fn boot_kernel() -> Status {
             .map_or(0, |table| table.address as u64)
     });
     let framebuffer = configure_framebuffer();
-    if framebuffer.is_some() {
-        serial_line("AION: GOP_READY");
+    if let Some(framebuffer) = framebuffer {
+        serial_gop_ready(framebuffer.width, framebuffer.height, framebuffer.format);
     } else {
         serial_line("AION: GOP_UNAVAILABLE");
     }
@@ -1384,6 +1385,38 @@ fn serial_error(code: &str) {
 fn serial_line(text: &str) {
     for byte in text.bytes().chain(core::iter::once(b'\n')) {
         serial_byte(byte);
+    }
+}
+
+fn serial_gop_ready(width: u32, height: u32, format: u32) {
+    for byte in b"AION: GOP_READY " {
+        serial_byte(*byte);
+    }
+    serial_decimal(width);
+    serial_byte(b'x');
+    serial_decimal(height);
+    for byte in match format {
+        1 => &b" format=Rgbx8888\n"[..],
+        2 => &b" format=Bgrx8888\n"[..],
+        _ => &b" format=unknown\n"[..],
+    } {
+        serial_byte(*byte);
+    }
+}
+
+fn serial_decimal(mut value: u32) {
+    let mut digits = [0u8; 10];
+    let mut length = 0;
+    loop {
+        digits[length] = b'0' + (value % 10) as u8;
+        length += 1;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    for index in (0..length).rev() {
+        serial_byte(digits[index]);
     }
 }
 
