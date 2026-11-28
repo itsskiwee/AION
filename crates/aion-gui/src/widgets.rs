@@ -386,7 +386,7 @@ impl ListView {
                 }
                 if let Some(v) = self.rows[idx].get(i) {
                     let mut cell = p.sub(Rect::new(xx, y, *w, self.row_height));
-                    cell.text(4, 2, v, fg);
+                    cell.text(8, 2, v, fg);
                 }
                 xx += *w;
             }
