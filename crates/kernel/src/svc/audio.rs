@@ -11,6 +11,17 @@ use core::sync::atomic::{AtomicU8, Ordering};
 
 static VOLUME: AtomicU8 = AtomicU8::new(75);
 static EARCON: AtomicU8 = AtomicU8::new(0);
+static AVAILABLE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Current playback volume, 0..=100.
+pub fn volume() -> u8 {
+    VOLUME.load(Ordering::Relaxed)
+}
+
+/// Whether an HDA controller and codec came up.
+pub fn available() -> bool {
+    AVAILABLE.load(Ordering::Relaxed)
+}
 
 /// Set the playback gain used for queued audio and earcons.
 pub fn set_volume(percent: u8) {
@@ -70,6 +81,7 @@ pub fn create() -> Option<Box<dyn Service>> {
         let chime = dsp::earcon(Earcon::Listen);
         let _ = ctl.queue_boot_chime(&chime);
         let _ = writeln!(log, "AION: AUDIO_READY");
+        AVAILABLE.store(true, Ordering::Relaxed);
     }
     Some(Box::new(AudioService {
         controller,

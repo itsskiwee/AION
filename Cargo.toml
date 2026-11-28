@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/boot-protocol", "crates/kernel", "crates/loader-uefi", "crates/x86-io", "crates/aion-hal", "crates/aion-abi", "crates/aion-nic", "crates/aion-net", "crates/aion-audio", "crates/aion-ml", "crates/aion-agent", "crates/aion-mcp", "crates/aion-ui"]
+members = ["crates/boot-protocol", "crates/kernel", "crates/loader-uefi", "crates/x86-io", "crates/aion-hal", "crates/aion-abi", "crates/aion-nic", "crates/aion-net", "crates/aion-audio", "crates/aion-ml", "crates/aion-agent", "crates/aion-mcp", "crates/aion-ui", "crates/aion-gui", "crates/aion-wm", "crates/aion-apps-tools", "crates/aion-browser", "crates/aion-apps-files", "crates/aion-apps-system"]
 
 [workspace.package]
 version = "0.1.0"

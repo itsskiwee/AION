@@ -10,6 +10,7 @@ use core::{fmt::Write, panic::PanicInfo};
 mod acpi;
 mod boot_files;
 pub mod cpu;
+mod desktop;
 mod emergency_stack;
 mod firmware_mapping;
 pub mod graphics;

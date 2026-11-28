@@ -1,0 +1,8 @@
+[package]
+name = "aion-apps-system"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aion-gui = { path = "../aion-gui" }

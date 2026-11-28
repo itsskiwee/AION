@@ -28,4 +28,10 @@ aion-ml = { path = "../aion-ml" }
 aion-agent = { path = "../aion-agent" }
 aion-mcp = { path = "../aion-mcp" }
 aion-ui = { path = "../aion-ui" }
+aion-gui = { path = "../aion-gui" }
+aion-wm = { path = "../aion-wm" }
+aion-apps-tools = { path = "../aion-apps-tools" }
+aion-browser = { path = "../aion-browser" }
+aion-apps-files = { path = "../aion-apps-files" }
+aion-apps-system = { path = "../aion-apps-system" }
 linked_list_allocator = { version = "0.10", default-features = false, features = ["use_spin"] }
