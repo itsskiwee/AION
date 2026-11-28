@@ -94,7 +94,7 @@ status file, and the main agent arbitrates).
 | `crates/aion-agent/` + `crates/kernel/src/svc/agent.rs` | intents, LLM client | G5 AGENT |
 | `crates/aion-mcp/`, `host/aion-voiceos-bridge/`, `integrations/voiceos/` | MCP / VoiceOS | G5 MCP |
 | `crates/aion-ui/` + `crates/kernel/src/svc/ui.rs` | compositor, voice UI | G6 UI |
-| `PLAN.md`, `status/`, `agents/` | coordination | main agent |
+| `PLAN.md`, `status/`, `prompts/` | coordination | main agent |
 
 Rules for library crates: `#![cfg_attr(not(test), no_std)]` plus `alloc`; all
 logic is **host-testable** with `cargo test -p <crate>` on Linux. Only the
@@ -175,7 +175,7 @@ this way, so **no storage driver is needed this sprint**.
 
 ## 4. Agents
 
-The sprint runs **six agents (G1–G6)**. Each has a full, self-contained prompt in `agents/G<n>-*.md`,
+The sprint runs **six agents (G1–G6)**. Each has a full, self-contained prompt in `prompts/G<n>-*.md`,
 pasted as its first message. Rows that share an ID are one agent doing both jobs, in the order listed.
 The **contract skeleton is already on main** (all crates exist; `aion-hal` and `aion-abi` contain the §3 traits).
 
