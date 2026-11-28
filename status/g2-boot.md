@@ -9,6 +9,7 @@ Done:
 - **BOOT-02:** INIT.ELF is generated in Rust; `tools/legacy/` has been removed.
 - **BOOT-03:** Headless Linux Docker/TCG boot passed `KERNEL_ENTRY`, `HEAP_READY`, all currently active service markers, `TIMER_ALIVE`, and isa-debug-exit. Network/audio readiness rows remain pending for G3/G4 integration.
 - **BOOT-04:** Protocol v3 carries module records; UEFI loads `\\AION\\MOD` before ExitBootServices; kernel exports `crate::modules::get`.
+- BOOT-04 smoke check: a temporary non-empty module file booted successfully under Linux Docker/TCG.
 - **BOOT-05:** Standard devices and timed serial logging are implemented; Linux Docker/TCG boot passed. Windows QEMU validation remains for the owner.
 - **BOOT-06:** GOP selected 1920×1080 in Linux QEMU; the kernel reported `UI_READY 1920x1080`. Windows QEMU validation remains for the owner.
 - **BOOT-08:** GitHub Actions check/test and artifact packaging workflow is added.
