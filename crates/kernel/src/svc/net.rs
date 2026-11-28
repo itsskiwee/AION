@@ -1,7 +1,8 @@
 //! Poll-driven network service: virtio-net, DHCP and runtime status.
 use aion_abi::{Event, EventBus, NetState, Service};
+use aion_hal::NetDevice;
 use aion_net::{DhcpState, Interface};
-use aion_nic::VirtioNet;
+use aion_nic::{E1000, VirtioNet};
 use alloc::{boxed::Box, format, string::String};
 use core::fmt::Write;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -29,10 +30,19 @@ pub fn status() -> String {
 }
 
 pub fn create() -> Option<Box<dyn Service>> {
-    let device = VirtioNet::probe(crate::pci::get(), crate::hal::get());
+    let pci = crate::pci::get();
+    let hal = crate::hal::get();
+    let (device, driver): (Option<Box<dyn NetDevice>>, &str) =
+        if let Some(dev) = VirtioNet::probe(pci, hal) {
+            (Some(Box::new(dev)), "virtio-net")
+        } else if let Some(dev) = E1000::probe(pci, hal) {
+            (Some(Box::new(dev)), "e1000")
+        } else {
+            (None, "none")
+        };
     let mut interface = device.map(|dev| {
-        let mut iface = Interface::new(Box::new(dev));
-        iface.start_dhcp(crate::hal::get().random_u64() as u32, crate::hal::now_ns());
+        let mut iface = Interface::new(dev);
+        iface.start_dhcp(hal.random_u64() as u32, hal.now_ns());
         iface
     });
     if let Some(iface) = interface.as_ref() {
@@ -40,7 +50,7 @@ pub fn create() -> Option<Box<dyn Service>> {
         let mut log = crate::SerialWriter;
         let _ = writeln!(
             log,
-            "AION: NIC_READY driver=virtio-net mac={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+            "AION: NIC_READY driver={driver} mac={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
         );
         STATUS.store(CONNECTING, Ordering::Relaxed);

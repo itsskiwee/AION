@@ -26,6 +26,10 @@ const FRAME_CAP: usize = 1514;
 const BUFFER_CAP: usize = HEADER + FRAME_CAP;
 const DESC_SIZE: usize = 16;
 const USED_ELEM_SIZE: usize = 8;
+const E1000_VENDOR: u16 = 0x8086;
+const E1000_DEVICE: u16 = 0x100e;
+const E1000_RING: usize = 128;
+const E1000_BUFFER: usize = 2048;
 
 #[derive(Clone, Copy)]
 struct Region {
@@ -306,6 +310,175 @@ impl NetDevice for VirtioNet {
     }
 }
 
+/// Intel 82540EM (QEMU e1000) compatibility driver.
+pub struct E1000 {
+    hal: &'static dyn Hal,
+    regs: *mut u8,
+    mac: [u8; 6],
+    rx_desc: Region,
+    tx_desc: Region,
+    rx_buf: Region,
+    tx_buf: Region,
+    rx_index: usize,
+    tx_index: usize,
+    dma: Vec<DmaBuf>,
+}
+
+impl E1000 {
+    pub fn probe(pci: &'static dyn Pci, hal: &'static dyn Hal) -> Option<Self> {
+        let dev = pci
+            .devices()
+            .iter()
+            .find(|d| d.vendor == E1000_VENDOR && d.device == E1000_DEVICE)?;
+        let Bar::Mem { phys, len, .. } = dev.bars[0] else {
+            return None;
+        };
+        if len < 0x6000 {
+            return None;
+        }
+        pci.enable_bus_master(dev.addr);
+        let regs = hal.map_mmio(phys, len as usize);
+        if regs.is_null() {
+            return None;
+        }
+        // SAFETY: BAR0 was validated as a memory region large enough for the 82540EM registers.
+        unsafe {
+            reg_write(regs, 0x00d8, u32::MAX);
+            let _ = reg_read(regs, 0x00c0);
+            reg_write(regs, 0x0000, reg_read(regs, 0x0000) | (1 << 26));
+        }
+        hal.delay_us(10_000);
+        let mut dma = Vec::new();
+        let _rx_desc = alloc_region(hal, &mut dma, E1000_RING * 16, 128)?;
+        let _tx_desc = alloc_region(hal, &mut dma, E1000_RING * 16, 128)?;
+        let _rx_buf = alloc_region(hal, &mut dma, E1000_RING * E1000_BUFFER, 4096)?;
+        let _tx_buf = alloc_region(hal, &mut dma, E1000_RING * E1000_BUFFER, 4096)?;
+        let rx_desc = Region::from_dma(dma[0]);
+        let tx_desc = Region::from_dma(dma[1]);
+        let rx_buf = Region::from_dma(dma[2]);
+        let tx_buf = Region::from_dma(dma[3]);
+        // SAFETY: all register and descriptor locations below are in mapped BAR0 or sized DMA regions.
+        unsafe {
+            for i in 0..E1000_RING {
+                write64(rx_desc.ptr(i * 16), rx_buf.phys + (i * E1000_BUFFER) as u64);
+                write64(tx_desc.ptr(i * 16), tx_buf.phys + (i * E1000_BUFFER) as u64);
+                write8(tx_desc.ptr(i * 16 + 12), 1);
+            }
+            reg_write(regs, 0x2800, rx_desc.phys as u32);
+            reg_write(regs, 0x2804, (rx_desc.phys >> 32) as u32);
+            reg_write(regs, 0x2808, (E1000_RING * 16) as u32);
+            reg_write(regs, 0x2810, 0);
+            reg_write(regs, 0x2818, (E1000_RING - 1) as u32);
+            reg_write(regs, 0x3800, tx_desc.phys as u32);
+            reg_write(regs, 0x3804, (tx_desc.phys >> 32) as u32);
+            reg_write(regs, 0x3808, (E1000_RING * 16) as u32);
+            reg_write(regs, 0x3810, 0);
+            reg_write(regs, 0x3818, 0);
+            reg_write(regs, 0x0410, 0x0060_200a);
+            reg_write(
+                regs,
+                0x0400,
+                (1 << 1) | (1 << 3) | (0x10 << 4) | (0x40 << 12),
+            );
+            reg_write(regs, 0x0100, (1 << 1) | (1 << 15) | (1 << 26));
+        }
+        let ral = unsafe { reg_read(regs, 0x5400) };
+        let rah = unsafe { reg_read(regs, 0x5404) };
+        let mac = [
+            ral as u8,
+            (ral >> 8) as u8,
+            (ral >> 16) as u8,
+            (ral >> 24) as u8,
+            rah as u8,
+            (rah >> 8) as u8,
+        ];
+        if mac == [0; 6] || mac == [0xff; 6] {
+            return None;
+        }
+        Some(Self {
+            hal,
+            regs,
+            mac,
+            rx_desc,
+            tx_desc,
+            rx_buf,
+            tx_buf,
+            rx_index: 0,
+            tx_index: 0,
+            dma,
+        })
+    }
+}
+
+impl NetDevice for E1000 {
+    fn mac(&self) -> [u8; 6] {
+        self.mac
+    }
+    fn link_up(&self) -> bool {
+        // SAFETY: STATUS is a 32-bit register in the validated MMIO BAR.
+        unsafe { reg_read(self.regs, 0x0008) & (1 << 1) != 0 }
+    }
+    fn transmit(&mut self, frame: &[u8]) -> bool {
+        if frame.is_empty() || frame.len() > FRAME_CAP {
+            return false;
+        }
+        let i = self.tx_index;
+        // SAFETY: descriptor and packet-buffer offsets are bounded by the 128-entry DMA rings.
+        unsafe {
+            let d = self.tx_desc.ptr(i * 16);
+            if read8(d.add(12)) & 1 == 0 {
+                return false;
+            }
+            let buf = self.tx_buf.ptr(i * E1000_BUFFER);
+            ptr::copy_nonoverlapping(frame.as_ptr(), buf, frame.len());
+            write16(d.add(8), frame.len() as u16);
+            write8(d.add(11), 0x0b); // EOP | IFCS | RS
+            write8(d.add(12), 0);
+            self.tx_index = (i + 1) % E1000_RING;
+            reg_write(self.regs, 0x3818, self.tx_index as u32);
+        }
+        true
+    }
+    fn receive(&mut self, out: &mut [u8]) -> Option<usize> {
+        let i = self.rx_index;
+        // SAFETY: descriptor and packet-buffer offsets are bounded by the 128-entry DMA rings.
+        unsafe {
+            let d = self.rx_desc.ptr(i * 16);
+            if read8(d.add(12)) & 1 == 0 {
+                return None;
+            }
+            let len = read16(d.add(8)) as usize;
+            let n = len.min(FRAME_CAP).min(out.len());
+            if len <= E1000_BUFFER {
+                ptr::copy_nonoverlapping(self.rx_buf.ptr(i * E1000_BUFFER), out.as_mut_ptr(), n);
+            }
+            write16(d.add(8), 0);
+            write8(d.add(12), 0);
+            write8(d.add(13), 0);
+            self.rx_index = (i + 1) % E1000_RING;
+            reg_write(self.regs, 0x2818, i as u32);
+            if len == 0 || len > E1000_BUFFER {
+                None
+            } else {
+                Some(n)
+            }
+        }
+    }
+}
+
+impl Drop for E1000 {
+    fn drop(&mut self) {
+        // SAFETY: BAR0 remains mapped for the lifetime of the probed device.
+        unsafe {
+            reg_write(self.regs, 0x0100, 0);
+            reg_write(self.regs, 0x0400, 0);
+        }
+        for buf in self.dma.drain(..) {
+            self.hal.dma_free(buf);
+        }
+    }
+}
+
 fn setup_queue(
     hal: &dyn Hal,
     common: *mut u8,
@@ -382,6 +555,14 @@ fn alloc_region(hal: &dyn Hal, dma: &mut Vec<DmaBuf>, len: usize, align: usize) 
 }
 fn cfg32(p: &dyn Pci, a: PciAddr, off: u16) -> u32 {
     p.read32(a, off & !3)
+}
+unsafe fn reg_read(regs: *mut u8, offset: usize) -> u32 {
+    // SAFETY: caller validates that this offset is within the mapped BAR.
+    u32::from_le(unsafe { ptr::read_volatile(regs.add(offset).cast()) })
+}
+unsafe fn reg_write(regs: *mut u8, offset: usize, value: u32) {
+    // SAFETY: caller validates that this offset is within the mapped BAR.
+    unsafe { ptr::write_volatile(regs.add(offset).cast(), value.to_le()) };
 }
 fn cfg16(p: &dyn Pci, a: PciAddr, off: u16) -> u32 {
     (cfg32(p, a, off) >> ((off & 2) * 8)) & 0xffff

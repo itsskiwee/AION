@@ -12,6 +12,7 @@ Networking foundation merged into main as `81a000c`; this worktree has since con
 - NET-06: Added a poll-driven TCP client with handshake, acknowledged sends, bounded receive buffer, FIN/RST, peer window handling, retransmission, and timeout. Host loopback test simulates a dropped segment and verifies retry.
 - NET-08: Added a poll-driven HTTP/1.1 client over TCP, URL/DNS resolution, request headers, Content-Length/chunked/EOF response framing, redirects (up to five), a 4 MiB body cap, a 15 second timeout, and `HTTP_DONE` logging.
 - NET-09: Added TLS 1.3 via `embedded-tls` with RustCrypto-backed AES-128-GCM/SHA-256 and a `CryptoRng` adapter over `hal.random_u64`; SNI is set for HTTPS requests.
+- NET-10: Added QEMU e1000 (`8086:100e`) fallback with DMA RX/TX rings; virtio-net is preferred when both devices exist.
 
 ## Doing
 
@@ -21,7 +22,7 @@ Networking foundation merged into main as `81a000c`; this worktree has since con
 
 - Test live plain HTTP and HTTPS sites (`example.com`, `neverssl.com`, `info.cern.ch`) in QEMU slirp on Windows.
 - Add a CA trust store and trusted clock before relying on HTTPS for authenticated browsing.
-- Consider e1000, mDNS, and SNTP after Browser networking works.
+- Consider mDNS and SNTP after live HTTP/HTTPS validation.
 
 ## Blocked / Needs
 
