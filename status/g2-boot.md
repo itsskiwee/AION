@@ -34,6 +34,11 @@ G1 Round 4 follow-up: G1's loader boot now logs `GOP_READY 1920x1080 format=Bgrx
 
 ## Round 5 G2 (2026-11-28)
 
+Merged to main:
+- `580cf91` — Boot-volume filesystem reads.
+- `e1dfdfb` — Files, Text Editor, FAT32/virtio storage, xtask data disk, tablet, and Windows guide.
+- `b89a256` — Rebased integration status and current boot-test dependency.
+
 Done:
 - Boot-volume `desktop::fs::{list_dir,read_file}` uses `crate::boot_files::Volume` and validates absolute ASCII 8.3 paths.
 - FAT32 8.3 list/read/write/overwrite/mkdir logic is implemented in the host-tested `aion-apps-files::fat32` module. `desktop/fs.rs` routes `/DATA` to the modern polled virtio-blk driver in `crates/kernel/src/virtio_blk.rs` and exports `fs::init()` for desktop startup.
