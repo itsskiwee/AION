@@ -336,7 +336,7 @@ fn run(args: Vec<String>, testing: bool) -> Result<(), String> {
         "-device",
         "isa-debug-exit,iobase=0xf4,iosize=0x04",
     ]);
-    if o.headless || testing {
+    if o.headless || testing || docker {
         c.args(["-display", "none"]);
     } else {
         c.args(["-display", "gtk"]);
