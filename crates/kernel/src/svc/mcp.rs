@@ -1,9 +1,66 @@
-//! `mcp` service glue. Owner: see TASKS.md. Replace the stub with the real
-//! service; the registry in `svc/mod.rs` calls `create()` once at boot.
+//! MCP JSON-RPC service on COM2. QEMU can expose this UART as TCP port 7778.
 
-use aion_abi::Service;
-use alloc::boxed::Box;
+use aion_abi::{Event, EventBus, Service};
+use alloc::{boxed::Box, string::String};
+
+const MAX_LINE: usize = 4096;
+
+struct McpService {
+    line: [u8; MAX_LINE],
+    len: usize,
+    tools: super::agent::AgentTools,
+}
+
+impl Service for McpService {
+    fn name(&self) -> &'static str {
+        "mcp"
+    }
+
+    fn poll(&mut self, _now_ns: u64, bus: &mut dyn EventBus) {
+        while let Some(byte) = aion_x86_io::com2_read_byte() {
+            if byte == b'\n' {
+                self.handle_line(bus);
+                self.len = 0;
+            } else if self.len < self.line.len() {
+                self.line[self.len] = byte;
+                self.len += 1;
+            } else {
+                // Drop an overlong frame through the next newline.
+                self.len = self.line.len();
+            }
+        }
+        self.tools.publish_pending(bus);
+    }
+
+    fn on_event(&mut self, event: &Event, _bus: &mut dyn EventBus) {
+        self.tools.observe(event);
+    }
+}
+
+impl McpService {
+    fn handle_line(&mut self, bus: &mut dyn EventBus) {
+        if self.len == 0 || self.len >= self.line.len() {
+            return;
+        }
+        let Ok(request) = core::str::from_utf8(&self.line[..self.len]) else {
+            return;
+        };
+        let response = aion_mcp::rpc::handle(&mut self.tools, request);
+        self.tools.publish_pending(bus);
+        if response == "null" {
+            return;
+        }
+        let mut output = String::from(response.as_str());
+        output.push('\n');
+        aion_x86_io::com2_write(output.as_bytes());
+    }
+}
 
 pub fn create() -> Option<Box<dyn Service>> {
-    Some(Box::new(super::Stub("mcp")))
+    aion_x86_io::com2_init();
+    Some(Box::new(McpService {
+        line: [0; MAX_LINE],
+        len: 0,
+        tools: super::agent::AgentTools::new(),
+    }))
 }
