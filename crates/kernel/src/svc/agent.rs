@@ -4,7 +4,12 @@ use aion_abi::{
     Card, Event, EventBus, NetState, ToolCall, ToolHost, ToolResult, ToolSpec, UiCommand,
     json::{self, Value},
 };
-use alloc::{boxed::Box, format, string::String, vec::Vec};
+use alloc::{
+    boxed::Box,
+    format,
+    string::{String, ToString},
+    vec::Vec,
+};
 
 pub struct AgentTools {
     notes: Vec<String>,
@@ -96,6 +101,58 @@ impl AgentTools {
                     format!("Network online; IP {}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3])
                 }
             }),
+            "list_files" => match string_arg(args, "path") {
+                Some(path) => match crate::boot_files::Volume::open() {
+                    Ok(volume) => {
+                        let mut output = [0u8; 4096];
+                        match volume.list(path.as_bytes(), &mut output) {
+                            Ok(length) => ok(core::str::from_utf8(&output[..length])
+                                .unwrap_or("Directory names are not UTF-8")
+                                .to_string()),
+                            Err(error) => err(format!("Could not list {path}: {error:?}")),
+                        }
+                    }
+                    Err(error) => err(format!("Filesystem unavailable: {error:?}")),
+                },
+                None => err("missing path"),
+            },
+            "read_file" => match string_arg(args, "path") {
+                Some(path) => match crate::boot_files::Volume::open() {
+                    Ok(volume) => {
+                        let mut output = [0u8; 4096];
+                        match volume.read_file(path.as_bytes(), &mut output) {
+                            Ok(length) => ok(core::str::from_utf8(&output[..length])
+                                .unwrap_or("File is not UTF-8 text")
+                                .to_string()),
+                            Err(error) => err(format!("Could not read {path}: {error:?}")),
+                        }
+                    }
+                    Err(error) => err(format!("Filesystem unavailable: {error:?}")),
+                },
+                None => err("missing path"),
+            },
+            "search_files" => match string_arg(args, "query") {
+                Some(query) => match crate::boot_files::Volume::open() {
+                    Ok(volume) => {
+                        let mut output = [0u8; 4096];
+                        match volume.list(b"/", &mut output) {
+                            Ok(length) => {
+                                let names = core::str::from_utf8(&output[..length]).unwrap_or("");
+                                let matches: Vec<&str> =
+                                    names.lines().filter(|name| name.contains(query)).collect();
+                                ok(if matches.is_empty() {
+                                    "No matching names in /".into()
+                                } else {
+                                    matches.join("\n")
+                                })
+                            }
+                            Err(error) => err(format!("Could not search /: {error:?}")),
+                        }
+                    }
+                    Err(error) => err(format!("Filesystem unavailable: {error:?}")),
+                },
+                None => err("missing query"),
+            },
             "open_app" => match string_arg(args, "app") {
                 Some(app) => {
                     self.pending
