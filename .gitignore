@@ -5,3 +5,4 @@
 *.fd
 __pycache__/
 /.vm/
+/.worktrees/

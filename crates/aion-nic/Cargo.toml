@@ -1,0 +1,8 @@
+[package]
+name = "aion-nic"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aion-hal = { path = "../aion-hal" }

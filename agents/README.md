@@ -1,18 +1,14 @@
-# Agent briefs
+# Agent prompts
 
-Paste one brief as the first prompt of each agent session. Every agent must
-first read `PLAN.md` (decisions, contracts, git workflow, status protocol).
+Six agents, one prompt each. Paste the **whole file** as the agent's first message, with the working directory
+`/home/itsskiweee/Projects/AION`. Start G1 first: its first merge (services loop + heap) lands within ~25 minutes, but
+nobody is blocked meanwhile, since every crate and contract already exists on main.
 
-Agent IDs: A1-core, A2-boot, A3-nic, A4-net, A5-audio, A6-ml, A7-agent, A8-mcp, A9-ui.
-
-Shared preamble to prepend to every brief:
-
-> You are agent <ID> on AION, an AI-first voice OS in Rust (repo
-> /home/itsskiweee/Projects/AION). Read PLAN.md fully before doing anything.
-> Create your worktree: `git worktree add ../AION-<id> -b agent/<id> main` and
-> work only there. Own only the paths listed for you in PLAN.md §2. Keep
-> `status/<id>.md` current (format in PLAN.md §7) at least every 30 minutes.
-> Burn time on working code, not on prose. Host-test everything you can with
-> `cargo test -p <crate>`. Merge to main as soon as something is green.
-> When a wave's work is done, pull the next item from your brief without
-> waiting.
+| File | Agent | Status file |
+|---|---|---|
+| `G1-core.md` | Kernel foundations (critical path) | `status/g1-core.md` |
+| `G2-boot.md` | Build, loader, test harness, CI, laptop runs | `status/g2-boot.md` |
+| `G3-net.md` | NIC drivers + own TCP/IP/HTTP | `status/g3-net.md` |
+| `G4-voice.md` | HDA audio, mic, DSP, offline STT | `status/g4-voice.md` |
+| `G5-agent.md` | Tool Registry, intents, online LLM, VoiceOS MCP | `status/g5-agent.md` |
+| `G6-ui.md` | Voice-first compositor and apps | `status/g6-ui.md` |

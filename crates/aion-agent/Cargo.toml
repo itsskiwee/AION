@@ -1,0 +1,8 @@
+[package]
+name = "aion-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aion-abi = { path = "../aion-abi" }
