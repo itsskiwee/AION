@@ -37,6 +37,8 @@ pub struct Calculator {
     replace: bool,
     memory: f64,
     error: bool,
+    width: i32,
+    height: i32,
 }
 impl Calculator {
     fn new() -> Self {
@@ -48,6 +50,8 @@ impl Calculator {
             replace: true,
             memory: 0.0,
             error: false,
+            width: 310,
+            height: 390,
         }
     }
     fn number(&self) -> f64 {
@@ -229,13 +233,18 @@ impl App for Calculator {
     fn event(&mut self, ev: &AppEvent, _: &mut dyn Host) -> bool {
         match ev {
             AppEvent::MouseDown { x, y, button: 1 } => {
-                for b in self.buttons(310, 390) {
+                for b in self.buttons(self.width, self.height) {
                     if b.hit(*x, *y) {
                         self.press(&b.label);
                         return true;
                     }
                 }
                 false
+            }
+            AppEvent::Resize { w, h } => {
+                self.width = (*w).max(160);
+                self.height = (*h).max(100);
+                true
             }
             AppEvent::Key {
                 ch,
