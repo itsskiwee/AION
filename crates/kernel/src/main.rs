@@ -9,6 +9,7 @@ use core::{fmt::Write, panic::PanicInfo};
 
 mod acpi;
 mod boot_files;
+pub mod cpu;
 mod emergency_stack;
 mod firmware_mapping;
 pub mod graphics;
@@ -23,8 +24,10 @@ pub mod modules;
 mod mouse;
 mod page_allocator;
 mod paging;
+mod panic_screen;
 mod pci;
 mod pic;
+pub mod platform;
 mod shell;
 mod svc;
 mod timer;
@@ -40,6 +43,7 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     serial_line("AION: KERNEL_ENTRY");
     idt::install();
     serial_line("AION: IDT_READY");
+    cpu::init();
     // SAFETY: the loader passes a pointer to a live, initialized BootInfo page.
     let info = unsafe { &*boot_info };
     if info.magic == aion_boot_protocol::BOOT_INFO_MAGIC
@@ -51,6 +55,7 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
         serial_line("AION: BOOT_INFO_INVALID");
         halt();
     }
+    platform::init(info);
     if cfg!(feature = "test-panic") {
         panic!("deliberate test panic");
     }
@@ -85,6 +90,13 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
     serial_write(" managed=0x");
     serial_hex(allocator.managed_bytes());
     serial_write("\n");
+    let location = info.location();
+    panic_screen::fatal(
+        "Kernel panic",
+        location.map_or("(unknown)", |value| value.file()),
+        location.map_or(0, |value| value.line()),
+        &[],
+    );
     let root_physical = info.page_table_root_physical;
     validate_paging_root(root_physical);
     // Direct physical map + heap, before graphics (which allocates its back
@@ -640,6 +652,13 @@ fn panic(info: &PanicInfo<'_>) -> ! {
         let _ = write!(SerialWriter, " at {}:{}", location.file(), location.line());
     }
     serial_write("\n");
+    let location = info.location();
+    panic_screen::fatal(
+        "Kernel panic",
+        location.map_or("(unknown)", |value| value.file()),
+        location.map_or(0, |value| value.line()),
+        &[],
+    );
     #[cfg(feature = "test-panic")]
     {
         // SAFETY: QEMU's isa-debug-exit device is installed by the run script.
