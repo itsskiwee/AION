@@ -2,7 +2,7 @@
 
 Updated 2026-11-28.
 
-Networking foundation merged into main as `81a000c`; this worktree has since continued with TCP and HTTP client implementation.
+Networking foundation, TCP/HTTP/TLS client, and e1000 fallback are merged into main as `cdeb2b0`.
 
 ## Done
 
