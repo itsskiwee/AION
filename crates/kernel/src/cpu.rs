@@ -108,6 +108,25 @@ pub fn init() {
     }
 }
 
+/// Set PAT entry 4 to write combining for framebuffer PTEs using the PAT bit.
+pub fn enable_framebuffer_wc() -> bool {
+    if cpuid(1, 0).3 & (1 << 16) == 0 {
+        return false;
+    }
+    let mut low: u32;
+    let mut high: u32;
+    // SAFETY: PAT is advertised by CPUID and the kernel owns the CPU state.
+    unsafe {
+        core::arch::asm!("rdmsr", in("ecx") 0x277u32, out("eax") low, out("edx") high, options(nomem, nostack));
+        let pat = (u64::from(high) << 32) | u64::from(low);
+        let pat = (pat & !(0xffu64 << 32)) | (1u64 << 32); // PAT type 1 = WC.
+        low = pat as u32;
+        high = (pat >> 32) as u32;
+        core::arch::asm!("wrmsr", in("ecx") 0x277u32, in("eax") low, in("edx") high, options(nomem, nostack));
+    }
+    true
+}
+
 /// Returns whether AVX2 is both supported by the CPU and enabled by the OS.
 pub fn has_avx2() -> bool {
     // SAFETY: FEATURES is written once before the kernel starts consuming it.

@@ -814,7 +814,7 @@ fn create_page_tables(
             FRAMEBUFFER_VIRTUAL_BASE,
             physical_page,
             pages,
-            3 | (u64::from(nx_enabled) << 63),
+            3 | (1 << 7) | (u64::from(nx_enabled) << 63),
             allocated_bytes,
         )?;
     }
