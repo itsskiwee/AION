@@ -3,5 +3,24 @@
 version = 4
 
 [[package]]
+name = "aion-abi"
+version = "0.1.0"
+
+[[package]]
+name = "aion-mcp"
+version = "0.1.0"
+dependencies = [
+ "aion-abi",
+]
+
+[[package]]
+name = "aion-voiceos-bridge"
+version = "0.1.0"
+dependencies = [
+ "aion-abi",
+ "aion-mcp",
+]
+
+[[package]]
 name = "xtask"
 version = "0.1.0"

@@ -1,6 +1,6 @@
 # G5 AGENT — updated 2026-11-28
-Done: AGENT-01 merged. MCP JSON-RPC initialize/initialized/ping/tools-list/tools-call, batches, error codes and host tests implemented. Added canonical `TOOL_SPECS` for the 18 requested tools with descriptions, schemas, and read-only/destructive metadata. `cargo test -p aion-abi -p aion-agent -p aion-mcp` passes; clippy clean; kernel release build passes.
-Doing: AGENT-03 fuzzy intents and phrase coverage (currently initial subset); AGENT-05 core complete, needs deeper protocol validation.
-Next: AGENT-03 50+ phrases; AGENT-06 HTTP/auth adapter; then service glue and VoiceOS bridge.
-Blocked/Needs: G3 has not started; HTTP handler signatures unavailable, so MCP transport is waiting on their crate API while JSON-RPC work proceeds. G6: add `Event::UiCommand(..)` contract before tool integration.
-Merged to main: `ad50845` MCP JSON-RPC core. Tool specs commit pending.
+Done: AGENT-01 MCP JSON-RPC core and canonical `TOOL_SPECS` for 18 tools. AGENT-VOICEOS-01 stdio bridge with `--mock` is implemented under `host/aion-voiceos-bridge`; it uses the shared `aion-mcp` crate and returns local mock results. AGENT-VOICEOS-02 bridge-side `--serial HOST:PORT` TCP forwarding is implemented for QEMU COM2 port 7778.
+Doing: Kernel `svc/mcp.rs` COM2 endpoint and `svc/agent.rs` real tool handlers are still stubs. The serial bridge cannot reach AION until the kernel endpoint is wired. AGENT-03 phrase coverage is currently an initial subset; AGENT-05 MCP core needs deeper protocol validation.
+Next: Wire kernel COM2 MCP dispatch and publish `ToolStarted`/`ToolFinished`; add real handlers through the agent service; expand AGENT-03 to 50+ phrases; implement authenticated HTTP transport when G3's API is ready.
+Blocked/Needs: No `aion_net::http` API exists yet for HTTP transport. Audio service is still a stub. `Event::UiCommand` is already present in `aion-abi`.
+Merged to main: `ad50845` MCP JSON-RPC core; VoiceOS stdio/mock bridge and serial host forwarder. `cargo build --release --manifest-path host/Cargo.toml -p aion-voiceos-bridge` succeeds.
