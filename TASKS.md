@@ -8,16 +8,16 @@ Priorities: **P0** is needed for the demo, **P1** makes the demo strong, **P2** 
 you are blocked. Then take the next unblocked task.
 Every task is done only when it is **merged to main, tested, and main still boots**.
 
-## Snapshot: 2026-11-28 12:05
+## Snapshot: 2026-11-28 12:40
 
-* `main` (`b4663b6`) is green: fmt OK, 22 host tests pass, every crate builds for bare metal, and it boots under QEMU + OVMF
-  (KVM, 4 GiB) through the ring-3 test program and timer. Windows path: `tools/run-windows.ps1`.
-* Merged since 11:50: NET-01/02 partial (IPv4/UDP/ICMP core, `7ab408e`); VOICE-01/02, VOICE-03/04 partial (DSP, tensor ops,
-  log-mel, keyword DTW); AGENT-02/05 (tool specs, MCP JSON-RPC core); UI-02/03/04, UI-08 partial (fonts, PNG snapshots,
-  widgets, toasts, app surfaces).
-* **Critical path stalled:** G1 has merged nothing (CORE-01..03 not started), and G2's `host/` xtask is uncommitted. G4, G5 and G6
-  are now blocked on CORE-01 (`svc/` stubs), CORE-06 (HAL accessors) and the `graphics::back_buffer()` hook.
-* Agents end their turns within seconds. `tools/agents/run-all.sh` resumes every session automatically (see `tools/agents/`).
+* **CORE-01..06 are merged (main agent, `bdfb94a`)**: physical map, 1 GiB heap, DMA (<4 GiB), uncached MMIO, PCI enumeration,
+  `Hal`/`Pci` implementation, the services loop (1 kHz tick, `svc::wake()`), COM2, `graphics::back_buffer/flush/set_console_visible`,
+  `Event::UiCommand`. Boot log with the Windows device set: `HEAP_READY`, `PCI` (virtio-net `1af4:1000` at 00:02.0, HDA `8086:2668`
+  at 00:03.0), `HAL_SELFTEST dma=ok mmio_ioapic_ver=0x11 random=ok`, `COM2 present=1`, six `SVC_READY`, `TIMER_ALIVE`.
+* **Unblocked now:** G3 (`svc/net.rs` + virtio-net/e1000), G4 (`svc/audio.rs` + HDA), G5 (`svc/mcp.rs` over COM2, `svc/agent.rs`),
+  G6 (`svc/ui.rs` on `graphics::back_buffer()`). G1 continues with CORE-07 (`irq.rs`), CORE-08 (SIMD), CORE-10, CORE-12.
+* QEMU's q35 virtio-net appears as **transitional `1af4:1000`** with modern capabilities: G3's driver must accept both IDs.
+* Round 3 assignments: `prompts/round3/`.
 
 ## Demo milestones (integration targets)
 
@@ -37,12 +37,12 @@ Every task is done only when it is **merged to main, tested, and main still boot
 
 | ID | P | Task | Acceptance |
 |---|---|---|---|
-| CORE-01 | P0 | `svc/mod.rs` registry + `svc/{net,audio,stt,agent,mcp,ui}.rs` stubs (`pub fn create() -> Option<Box<dyn Service>>`); every subsystem crate as a kernel dependency | `AION: SVC_READY name=<x>` ×6; owners never need `main.rs` again |
-| CORE-02 | P0 | Kernel heap `#[global_allocator]` over the page allocator, growing in 2 MiB chunks | `AION: HEAP_READY`; a Vec/Box/String smoke test at boot |
-| CORE-03 | P0 | Non-blocking main loop: poll services → fan out `QueueBus` events → `sti; hlt` when idle; PS/2 FIFO → `Event::Key`/`Pointer` | Loop no longer blocks in `input::wait_event()`; idle CPU ≈0 |
-| CORE-04 | P0 | Direct physical map of all RAM (higher half) + `phys_to_virt`; >4 GiB OK | Boots at `-m 8G`; `AION: MEM total=` |
-| CORE-05 | P0 | PCI/PCIe enumeration: MCFG ECAM + 0xCF8 fallback, BAR sizing (64-bit), capability walk | `AION: PCI addr=.. vendor=.. device=.. class=..` for every device |
-| CORE-06 | P0 | `impl Hal` (DMA contiguous zeroed, UC MMIO, TSC `now_ns`, `delay_us`, RDRAND) + `impl Pci` + global accessors | G3/G4 drivers use them in-kernel |
+| CORE-01 | ✅ | `svc/mod.rs` registry + `svc/{net,audio,stt,agent,mcp,ui}.rs` stubs (`pub fn create() -> Option<Box<dyn Service>>`); every subsystem crate as a kernel dependency | `AION: SVC_READY name=<x>` ×6; owners never need `main.rs` again |
+| CORE-02 | ✅ | Kernel heap `#[global_allocator]` over the page allocator, growing in 2 MiB chunks | `AION: HEAP_READY`; a Vec/Box/String smoke test at boot |
+| CORE-03 | ✅ | Non-blocking main loop: poll services → fan out `QueueBus` events → `sti; hlt` when idle; PS/2 FIFO → `Event::Key`/`Pointer` | Loop no longer blocks in `input::wait_event()`; idle CPU ≈0 |
+| CORE-04 | ✅ | Direct physical map of all RAM (higher half) + `phys_to_virt`; >4 GiB OK | Boots at `-m 8G`; `AION: MEM total=` |
+| CORE-05 | ✅ | PCI/PCIe enumeration: MCFG ECAM + 0xCF8 fallback, BAR sizing (64-bit), capability walk | `AION: PCI addr=.. vendor=.. device=.. class=..` for every device |
+| CORE-06 | ✅ | `impl Hal` (DMA contiguous zeroed, UC MMIO, TSC `now_ns`, `delay_us`, RDRAND) + `impl Pci` + global accessors | G3/G4 drivers use them in-kernel |
 | CORE-07 | P0 | Device interrupts: MSI-X → MSI → IOAPIC INTx; a vector → `fn()` handler table; EOI | A virtio-net RX IRQ fires (with G3) |
 | CORE-08 | P0 | SSE/AVX enable (CR0/CR4/XCR0) + prove the `#[target_feature(enable="avx2,fma")]` dot product in-kernel; XSAVE around the user process | `AION: SIMD avx2=1 fma=1`; G4 confirms |
 | CORE-09 | P0 | Boot-module accessor `boot_modules() -> &[(name, &[u8])]` (with BOOT-04) | G4 loads `WHISPER.BIN`, G5 reads `SECRETS` |
