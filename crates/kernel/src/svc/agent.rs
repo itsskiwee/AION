@@ -130,7 +130,17 @@ impl AgentTools {
             } else {
                 self.notes.join("\n")
             }),
-            "set_volume" | "mute" => err("audio control is not available yet"),
+            "set_volume" => match number_arg(args, "level") {
+                Some(level) => {
+                    super::audio::set_volume(level);
+                    ok(format!("Volume set to {level}"))
+                }
+                None => err("level must be an integer from 0 to 100"),
+            },
+            "mute" => {
+                super::audio::set_volume(0);
+                ok("Muted")
+            }
             "power" | "run_program" => ToolResult {
                 ok: true,
                 text: "This action needs confirmation on AION".into(),
@@ -191,6 +201,26 @@ fn string_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
         .and_then(|(_, value)| {
             if let Value::String(text) = value {
                 Some(text.as_str())
+            } else {
+                None
+            }
+        })
+}
+
+fn number_arg(args: &Value, key: &str) -> Option<u8> {
+    let Value::Object(fields) = args else {
+        return None;
+    };
+    fields
+        .iter()
+        .find(|(name, _)| name == key)
+        .and_then(|(_, value)| {
+            if let Value::Number(number) = value
+                && *number >= 0.0
+                && *number <= 100.0
+                && (*number as u8) as f64 == *number
+            {
+                Some(*number as u8)
             } else {
                 None
             }
