@@ -3,7 +3,17 @@
 //! Stable, pointer-free data exchanged between AION loaders and kernels.
 
 pub const BOOT_INFO_MAGIC: [u8; 8] = *b"AIONBOOT";
-pub const BOOT_INFO_VERSION: u32 = 2;
+pub const BOOT_INFO_VERSION: u32 = 3;
+pub const MAX_BOOT_MODULES: usize = 32;
+
+/// One file copied from `\\AION\\MOD` before ExitBootServices.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ModuleRecord {
+    pub name: [u8; 32],
+    pub physical_address: u64,
+    pub size: u64,
+}
 
 /// Framebuffer pixel layouts understood by the kernel console.
 #[repr(u32)]
@@ -73,6 +83,9 @@ pub struct BootInfo {
     pub user_image_physical: u64,
     /// Exact size in bytes of the user ELF file.
     pub user_image_size: u64,
+    /// Physical address of a `ModuleRecord` array, or zero when empty.
+    pub modules_physical: u64,
+    pub modules_count: u64,
 }
 
 // BIOS stage 2 writes this structure directly in assembly. Keep these
@@ -102,7 +115,9 @@ const _: () = {
     assert!(core::mem::offset_of!(BootInfo, memory_map_bytes) == 0x90);
     assert!(core::mem::offset_of!(BootInfo, user_image_physical) == 0x98);
     assert!(core::mem::offset_of!(BootInfo, user_image_size) == 0xa0);
-    assert!(core::mem::size_of::<BootInfo>() == 0xa8);
+    assert!(core::mem::offset_of!(BootInfo, modules_physical) == 0xa8);
+    assert!(core::mem::offset_of!(BootInfo, modules_count) == 0xb0);
+    assert!(core::mem::size_of::<BootInfo>() == 0xb8);
 };
 
 impl BootInfo {
@@ -132,6 +147,8 @@ impl BootInfo {
             memory_map_bytes: 0,
             user_image_physical: 0,
             user_image_size: 0,
+            modules_physical: 0,
+            modules_count: 0,
         }
     }
 }

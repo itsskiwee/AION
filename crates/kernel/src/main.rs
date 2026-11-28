@@ -19,6 +19,7 @@ mod interrupt_controller;
 mod irq;
 mod keyboard;
 mod mm;
+pub mod modules;
 mod mouse;
 mod page_allocator;
 mod paging;
@@ -98,6 +99,7 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
         serial_line(reason);
         halt();
     }
+    modules::initialize(info);
     let heap_target = (allocator.free_bytes() / 2).clamp(64 << 20, 1 << 30);
     match mm::init_heap(heap_target) {
         Ok(bytes) => {
@@ -380,6 +382,10 @@ extern "C" fn _start(boot_info: *const BootInfo) -> ! {
             }
             if ticks / timer::TICKS_PER_SECOND > reported_ticks / timer::TICKS_PER_SECOND {
                 serial_line("AION: TIMER_ALIVE");
+                #[cfg(feature = "test-boot")]
+                unsafe {
+                    aion_x86_io::outb(0xf4, 0x10);
+                }
             }
             reported_ticks = ticks;
         }

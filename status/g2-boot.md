@@ -1,6 +1,19 @@
-# g2-boot — not started
+# G2 BOOT — in progress
+
 Done:
+- **BOOT-01:** Rust `cargo xtask build|run|test|check` is implemented; release builds and `cargo xtask check` pass.
+- **BOOT-02:** INIT.ELF is generated in Rust; `tools/legacy/` has been removed.
+- **BOOT-03:** Headless Linux Docker/TCG boot passed `KERNEL_ENTRY`, `HEAP_READY`, all currently active service markers, `TIMER_ALIVE`, and isa-debug-exit. Network/audio readiness rows remain pending for G3/G4 integration.
+- **BOOT-04:** Protocol v3 carries module records; UEFI loads `\\AION\\MOD` before ExitBootServices; kernel exports `crate::modules::get`.
+- **BOOT-05:** Standard devices and timed serial logging are implemented; Linux Docker/TCG boot passed. Windows QEMU validation remains for the owner.
+- **BOOT-06:** GOP selected 1920×1080 in Linux QEMU; the kernel reported `UI_READY 1920x1080`. Windows QEMU validation remains for the owner.
+- **BOOT-08:** GitHub Actions check/test and artifact packaging workflow is added.
+- Windows instructions cover xtask commands, WHPX, microphone privacy, and the updated NIC/network/audio/VoiceOS checklist.
+
 Doing:
-Next: Phase 1 per prompts/ prompt
-Blocked/Needs:
-Merged to main:
+- Wire the G3/G4 readiness markers into the test's required set once their runtime services land.
+- Validate the boot path on Windows 11 with QEMU/OVMF and WHPX.
+- Exercise module loading with a non-empty `build/modules` fixture.
+
+Next:
+- Confirm the CI workflow artifacts and cross-built bridge path on GitHub Actions.

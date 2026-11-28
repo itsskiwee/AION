@@ -3,7 +3,10 @@
 
 extern crate alloc;
 
-use aion_boot_protocol::{BootInfo, FramebufferFormat, MemoryRegion, MemoryType as AionMemoryType};
+use aion_boot_protocol::{
+    BootInfo, FramebufferFormat, MAX_BOOT_MODULES, MemoryRegion, MemoryType as AionMemoryType,
+    ModuleRecord,
+};
 use aion_x86_io::{serial_byte, serial_init};
 use alloc::vec::Vec;
 use core::{mem::size_of, ptr::NonNull};
@@ -22,6 +25,21 @@ const KERNEL_STACK_TOP: u64 = 0xffff_ffff_8000_0000;
 const KERNEL_STACK_PAGES: usize = 8;
 const FRAMEBUFFER_VIRTUAL_BASE: u64 = 0xffff_ffff_c000_0000;
 const MAX_TRACKED_ALLOCATIONS: usize = 128;
+
+// `uefi`'s FileInfo name accessor calls the C wide-string length symbol. The
+// UEFI target has no libc, so provide the small UCS-2 routine expected there.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wcslen(text: *const u16) -> usize {
+    if text.is_null() {
+        return 0;
+    }
+    let mut length = 0;
+    // SAFETY: callers pass a firmware-owned NUL-terminated UTF-16 filename.
+    while unsafe { text.add(length).read() } != 0 {
+        length += 1;
+    }
+    length
+}
 
 static mut TRACKED_ALLOCATIONS: [Option<(u64, usize)>; MAX_TRACKED_ALLOCATIONS] =
     [None; MAX_TRACKED_ALLOCATIONS];
@@ -59,7 +77,13 @@ fn configure_framebuffer() -> Option<FramebufferInfo> {
             }
         }
         let mut best = None;
-        let mut best_score = u64::MAX;
+        let preferred = [
+            (1920usize, 1080usize),
+            (1600, 900),
+            (1366, 768),
+            (1280, 720),
+        ];
+        let mut best_score = usize::MAX;
         for mode in gop.modes() {
             let info = mode.info();
             let (width, height) = info.resolution();
@@ -77,11 +101,12 @@ fn configure_framebuffer() -> Option<FramebufferInfo> {
             let Some(byte_len) = pitch.checked_mul(height) else {
                 continue;
             };
-            let distance =
-                (width.abs_diff(1024) as u64) * 768 + (height.abs_diff(768) as u64) * 1024;
-            if distance < best_score {
+            let Some(priority) = preferred.iter().position(|mode| *mode == (width, height)) else {
+                continue;
+            };
+            if priority < best_score {
                 best = Some((mode, width, height, pitch, byte_len, format));
-                best_score = distance;
+                best_score = priority;
             }
         }
         let Some((mode, width, height, pitch, required_size, format)) = best else {
@@ -163,6 +188,10 @@ unsafe fn boot_kernel() -> Status {
     uefi::println!("AION: KERNEL_FILE_OK");
     let user_image = match read_user_init() {
         Ok(image) => image,
+        Err((code, status)) => return loader_error(code, status),
+    };
+    let modules = match load_boot_modules() {
+        Ok(modules) => modules,
         Err((code, status)) => return loader_error(code, status),
     };
 
@@ -343,10 +372,37 @@ unsafe fn boot_kernel() -> Status {
         }
     }
 
+    let module_table = if modules.is_empty() {
+        None
+    } else {
+        let pages = (modules.len() * size_of::<ModuleRecord>()).div_ceil(PAGE_SIZE as usize);
+        let table = match uefi::boot::allocate_pages(
+            uefi::boot::AllocateType::MaxAddress(0xffff_ffff),
+            uefi::boot::MemoryType::LOADER_DATA,
+            pages,
+        ) {
+            Ok(table) => table,
+            Err(error) => return loader_error("MODULE_TABLE_ALLOC", error.status()),
+        };
+        if !track_allocation(table.as_ptr() as u64, pages) {
+            return loader_error("ALLOCATION_TRACKER_FULL", Status::OUT_OF_RESOURCES);
+        }
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                modules.as_ptr(),
+                table.cast::<ModuleRecord>().as_ptr(),
+                modules.len(),
+            );
+        }
+        Some((table, pages))
+    };
+    let module_count = modules.len();
+
     // All dynamic ELF/file buffers are no longer needed. The post-exit path
     // uses only the fixed boot structures, descriptors, and stack.
     drop(kernel);
     drop(user_image);
+    drop(modules);
     drop(segments);
     // The chosen mode is now part of the successful handoff.
     unsafe { core::ptr::addr_of_mut!(GOP_MODE_CHANGED).write(false) };
@@ -422,6 +478,27 @@ unsafe fn boot_kernel() -> Status {
             Kind::BootInfo,
         );
     }
+    if let Some((table, pages)) = module_table {
+        let module_records = unsafe {
+            core::slice::from_raw_parts(table.cast::<ModuleRecord>().as_ptr(), module_count)
+        };
+        for module in module_records {
+            count = override_region(
+                regions,
+                count,
+                module.physical_address,
+                module.size.div_ceil(PAGE_SIZE) * PAGE_SIZE,
+                Kind::BootInfo,
+            );
+        }
+        count = override_region(
+            regions,
+            count,
+            table.as_ptr() as u64,
+            pages as u64 * PAGE_SIZE,
+            Kind::BootInfo,
+        );
+    }
     if let Some(framebuffer) = framebuffer {
         count = override_region(
             regions,
@@ -458,6 +535,8 @@ unsafe fn boot_kernel() -> Status {
             memory_map_bytes: BOOT_MAP_PAGES as u64 * PAGE_SIZE,
             user_image_physical,
             user_image_size,
+            modules_physical: module_table.map_or(0, |(table, _)| table.as_ptr() as u64),
+            modules_count: module_count as u64,
             ..BootInfo::new()
         });
     }
@@ -1123,6 +1202,95 @@ fn read_user_init() -> Result<Option<Vec<u8>>, (&'static str, Status)> {
         read += count;
     }
     Ok(Some(bytes))
+}
+
+fn load_boot_modules() -> Result<Vec<ModuleRecord>, (&'static str, Status)> {
+    const MAX_MODULE_BYTES: u64 = 1024 * 1024;
+    let io = |error: uefi::Error| ("MODULE_IO", error.status());
+    let mut volume = uefi::boot::get_image_file_system(uefi::boot::image_handle())
+        .map_err(|error| ("MODULE_VOLUME", error.status()))?;
+    let mut root = volume.open_volume().map_err(io)?;
+    let directory = match root.open(
+        cstr16!("\\AION\\MOD"),
+        FileMode::Read,
+        FileAttribute::empty(),
+    ) {
+        Ok(file) => file,
+        Err(error) if error.status() == Status::NOT_FOUND => return Ok(Vec::new()),
+        Err(error) => return Err(io(error)),
+    };
+    let mut directory = directory
+        .into_directory()
+        .ok_or(("MODULE_NOT_DIRECTORY", Status::LOAD_ERROR))?;
+    let mut modules = Vec::new();
+    while let Some(info) = directory
+        .read_entry_boxed()
+        .map_err(|_| ("MODULE_DIRECTORY", Status::DEVICE_ERROR))?
+    {
+        if info.is_directory() || modules.len() >= MAX_BOOT_MODULES {
+            continue;
+        }
+        let filename = info.file_name().to_u16_slice();
+        if filename.is_empty()
+            || filename.len() > 32
+            || !filename.iter().all(|unit| {
+                *unit <= 0x7f
+                    && ((*unit as u8).is_ascii_alphanumeric() || b"._-".contains(&(*unit as u8)))
+            })
+        {
+            continue;
+        }
+        let size = info.file_size();
+        if size == 0 || size > MAX_MODULE_BYTES {
+            return Err(("MODULE_SIZE", Status::LOAD_ERROR));
+        }
+        let mut path = uefi::CString16::from(cstr16!("\\AION\\MOD\\"));
+        path.push_str(info.file_name());
+        let file = root
+            .open(&path, FileMode::Read, FileAttribute::empty())
+            .map_err(io)?;
+        let mut file = file
+            .into_regular_file()
+            .ok_or(("MODULE_NOT_REGULAR", Status::LOAD_ERROR))?;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(size as usize)
+            .map_err(|_| ("MODULE_IO", Status::OUT_OF_RESOURCES))?;
+        bytes.resize(size as usize, 0);
+        let mut read = 0;
+        while read < bytes.len() {
+            let remaining = &mut bytes[read..];
+            let count = file.read(remaining).map_err(io)?;
+            if count == 0 || count > remaining.len() {
+                return Err(("MODULE_IO", Status::DEVICE_ERROR));
+            }
+            read += count;
+        }
+        let pages = bytes.len().div_ceil(PAGE_SIZE as usize);
+        let allocation = uefi::boot::allocate_pages(
+            uefi::boot::AllocateType::MaxAddress(0xffff_ffff),
+            uefi::boot::MemoryType::LOADER_DATA,
+            pages,
+        )
+        .map_err(|error| ("MODULE_ALLOC", error.status()))?;
+        if !track_allocation(allocation.as_ptr() as u64, pages) {
+            return Err(("ALLOCATION_TRACKER_FULL", Status::OUT_OF_RESOURCES));
+        }
+        unsafe {
+            core::ptr::write_bytes(allocation.as_ptr(), 0, pages * PAGE_SIZE as usize);
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), allocation.as_ptr(), bytes.len());
+        }
+        let mut name = [0u8; 32];
+        for (index, unit) in filename.iter().enumerate() {
+            name[index] = *unit as u8;
+        }
+        modules.push(ModuleRecord {
+            name,
+            physical_address: allocation.as_ptr() as u64,
+            size,
+        });
+    }
+    Ok(modules)
 }
 
 fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {

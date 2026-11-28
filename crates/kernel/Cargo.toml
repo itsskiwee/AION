@@ -14,6 +14,7 @@ test-unexpected-irq = []
 test-input = []
 test-graphics = []
 test-allocator = []
+test-boot = []
 
 [dependencies]
 aion-x86-io = { path = "../x86-io" }
