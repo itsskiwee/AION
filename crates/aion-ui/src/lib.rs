@@ -191,6 +191,15 @@ struct UiCard {
     born_ns: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum App {
+    Notes,
+    Files,
+    Monitor,
+    Clock,
+    Settings,
+}
+
 pub struct Ui {
     pub listen: ListenState,
     pub net: NetState,
@@ -198,6 +207,7 @@ pub struct Ui {
     transcript: Option<(alloc::string::String, bool, u64)>,
     cards: Vec<UiCard>,
     toast: Option<(alloc::string::String, alloc::string::String, u64)>,
+    app: Option<App>,
 }
 impl Default for Ui {
     fn default() -> Self {
@@ -208,10 +218,55 @@ impl Default for Ui {
             transcript: None,
             cards: Vec::new(),
             toast: None,
+            app: None,
         }
     }
 }
 impl Ui {
+    pub fn open_app(&mut self, name: &str) -> bool {
+        self.app = match name {
+            "notes" => Some(App::Notes),
+            "files" => Some(App::Files),
+            "monitor" => Some(App::Monitor),
+            "clock" => Some(App::Clock),
+            "settings" => Some(App::Settings),
+            _ => return false,
+        };
+        true
+    }
+    pub fn close_app(&mut self) {
+        self.app = None;
+    }
+    pub fn current_app(&self) -> Option<App> {
+        self.app
+    }
+    pub fn screen_description(&self) -> alloc::string::String {
+        use alloc::format;
+        let mode = match self.listen {
+            ListenState::Idle => "idle",
+            ListenState::Listening => "listening",
+            ListenState::Thinking => "thinking",
+            ListenState::Speaking => "speaking",
+        };
+        if let Some(app) = self.app {
+            let name = match app {
+                App::Notes => "Notes",
+                App::Files => "Files",
+                App::Monitor => "Monitor",
+                App::Clock => "Clock",
+                App::Settings => "Settings",
+            };
+            return format!("{name} app open; voice state {mode}");
+        }
+        format!(
+            "AION home; voice state {mode}; network {}",
+            if matches!(self.net, NetState::Online { .. }) {
+                "online"
+            } else {
+                "offline"
+            }
+        )
+    }
     pub fn on_event(&mut self, event: &Event, now_ns: u64) {
         match event {
             Event::Listening(s) => self.listen = *s,
@@ -242,6 +297,35 @@ impl Ui {
         let w = c.width as i32;
         let h = c.height as i32;
         c.clear(0xff0b0e18);
+        if let Some(app) = self.app {
+            let title = match app {
+                App::Notes => "NOTES",
+                App::Files => "FILES",
+                App::Monitor => "MONITOR",
+                App::Clock => "CLOCK",
+                App::Settings => "SETTINGS",
+            };
+            c.rounded_rect(
+                Rect {
+                    x: 40,
+                    y: 36,
+                    w: w - 80,
+                    h: h - 72,
+                },
+                30,
+                0xff121827,
+            );
+            c.text(86, 112, title, 28, 0xfff4f6fc);
+            c.text(
+                86,
+                160,
+                "Say a command or press Escape to return",
+                20,
+                0xffa6b1c8,
+            );
+            c.circle(w - 130, h - 130, 52, 0xff344a83);
+            return vec![Rect { x: 0, y: 0, w, h }];
+        }
         // Subtle ambient color fields establish depth without a blur pass.
         c.radial_glow(w / 2, h / 2, h / 2, 0x17275a, 45);
         let beat = ((now_ns / 1_000_000 / 900) % 1000) as i32;
