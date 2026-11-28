@@ -1,0 +1,13 @@
+[package]
+name = "aion-voiceos-bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "aion-voiceos-bridge"
+path = "src/main.rs"
+
+[dependencies]
+aion-abi = { path = "../../crates/aion-abi" }
+aion-mcp = { path = "../../crates/aion-mcp" }

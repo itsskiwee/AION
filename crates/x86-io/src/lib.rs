@@ -159,3 +159,8 @@ pub fn com2_write(bytes: &[u8]) {
         }
     }
 }
+
+/// Whether `com2_init` found a UART at COM2.
+pub fn com2_present() -> bool {
+    COM2_PRESENT.load(Relaxed)
+}

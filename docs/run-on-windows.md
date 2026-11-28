@@ -12,7 +12,7 @@
 
 ## Run
 ```powershell
-git clone https://github.com/itsskiwee/AION.git
+git clone -b baseline https://github.com/itsskiwee/AION.git
 cd AION
 powershell -ExecutionPolicy Bypass -File tools\run-windows.ps1            # WHPX
 powershell -ExecutionPolicy Bypass -File tools\run-windows.ps1 -Accel tcg # if WHPX fails
@@ -21,8 +21,13 @@ A QEMU window opens with AION's screen. The PowerShell console shows the serial 
 `build\serial.log`). Close the QEMU window to stop it. Options: `-NoAudio`, `-NoNet`, `-Memory 2G`, `-Qemu <path>`.
 After `git pull`, just rerun the script; it rebuilds.
 
+## VoiceOS bridge
+See [integrations/voiceos/README.md](../integrations/voiceos/README.md): build `aion-voiceos-bridge.exe`, start AION, run
+`aion-voiceos-bridge.exe --check 127.0.0.1:7778`, then add `aion-voiceos-bridge.exe --serial 127.0.0.1:7778` to VoiceOS as a
+custom integration (launch command).
+
 ## Test checklist (report anything that differs as a GitHub issue)
-Expected today (base kernel, before the agents' work lands):
+Expected on the `baseline` branch:
 
 | # | Check | Expected |
 |---|---|---|
@@ -34,6 +39,9 @@ Expected today (base kernel, before the agents' work lands):
 | 6 | Keyboard | Typing in the QEMU window echoes; `help`, `ls`, `cat`, `run` work in the shell |
 | 7 | Mouse | Moving inside the window logs `AION: POINTER dx=.. dy=..` |
 | 8 | Accel | Note whether WHPX worked or you needed `-Accel tcg` |
+| 9 | Kernel services | `HEAP_READY ... selftest=ok`, `PCI ...` lines, `HAL_SELFTEST dma=ok ...`, `COM2 present=1`, six `SVC_READY` |
+| 10 | VoiceOS link | `aion-voiceos-bridge.exe --check 127.0.0.1:7778` prints three `OK:` lines |
+| 11 | VoiceOS | "Ask AION for its status" in VoiceOS gives a `[VoiceOS] system_status -> ...` line on AION's screen |
 
 As the agents land work, new checks appear here (owned by G2): heap/services markers, the orb UI at 1080p,
 `NET_DHCP_LEASE`, `curl http://localhost:7777/mcp`, `AUDIO_READY` with a chime, mic level, voice commands, and VoiceOS.

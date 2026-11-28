@@ -7,3 +7,4 @@ __pycache__/
 /.vm/
 /.worktrees/
 tools/agents/sessions.local
+**/target/
