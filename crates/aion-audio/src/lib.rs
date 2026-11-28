@@ -4,3 +4,4 @@
 extern crate alloc;
 
 pub mod dsp;
+pub mod hda;

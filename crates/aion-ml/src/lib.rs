@@ -4,3 +4,4 @@ extern crate alloc;
 
 pub mod keywords;
 pub mod tensor;
+pub mod templates;
