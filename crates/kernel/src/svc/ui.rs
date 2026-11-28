@@ -5,6 +5,19 @@ use aion_ui::{Canvas, Ui};
 use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::fmt::Write;
 
+static mut SCREEN_DESCRIPTION: Option<String> = None;
+
+/// Last UI-owned description, read synchronously by the `get_screen` tool.
+pub fn screen_description() -> String {
+    // Services run serially on the foreground kernel path; IRQ handlers never access this value.
+    unsafe {
+        (*core::ptr::addr_of!(SCREEN_DESCRIPTION))
+            .as_ref()
+            .cloned()
+            .unwrap_or_else(|| "AION screen is initializing".into())
+    }
+}
+
 const ACTIVE_FRAME_NS: u64 = 16_666_667;
 
 pub fn create() -> Option<Box<dyn Service>> {
@@ -75,6 +88,15 @@ impl UiService {
         }
     }
 
+    fn save_screen_description(&self) {
+        let description = self.ui.screen_description();
+        // Services are single-threaded and IRQ handlers do not touch UI state.
+        unsafe {
+            let slot = core::ptr::addr_of_mut!(SCREEN_DESCRIPTION);
+            drop((*slot).replace(description));
+        }
+    }
+
     fn on_key(&mut self, event: &Event, bus: &mut dyn EventBus) {
         let Event::Key {
             code,
@@ -86,6 +108,10 @@ impl UiService {
             return;
         };
         if !pressed {
+            return;
+        }
+        if let Some(answer) = character.and_then(|key| self.ui.confirm_answer_for_key(key)) {
+            bus.publish(answer);
             return;
         }
         if *code == 0x58 {
@@ -136,6 +162,7 @@ impl Service for UiService {
     }
 
     fn poll(&mut self, now_ns: u64, _bus: &mut dyn EventBus) {
+        self.save_screen_description();
         if crate::graphics::console_visible() {
             return;
         }
@@ -176,10 +203,7 @@ impl Service for UiService {
                             / (w as i32 - 172).max(1)) as u8;
                         self.ui.set_volume(volume);
                         crate::svc::audio::set_volume(volume);
-                        bus.publish(Event::PaletteText(alloc::format!(
-                            "set_volume {{\"level\":{}}}",
-                            volume
-                        )));
+                        bus.publish(Event::PaletteText(alloc::format!("volume {volume}")));
                     }
                 }
                 self.buttons = *buttons;
@@ -196,13 +220,23 @@ impl Service for UiService {
                     },
                     crate::hal::now_ns(),
                 ),
-                aion_abi::UiCommand::Scroll(_) => {}
+                aion_abi::UiCommand::Scroll(rows) => self.ui.scroll(*rows),
+                aion_abi::UiCommand::Type(text) => {
+                    if self.ui.palette().is_none() {
+                        self.ui.set_palette(Some(String::new()));
+                    }
+                    for ch in text.chars() {
+                        self.ui.append_palette(ch);
+                    }
+                }
+                aion_abi::UiCommand::ShowFiles(entries) => self.ui.set_files(entries),
             },
             Event::ToolStarted(_) | Event::ToolFinished { .. } => {
                 self.next_frame_ns = 0;
             }
             _ => {}
         }
+        self.save_screen_description();
         self.next_frame_ns = 0;
     }
 }

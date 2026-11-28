@@ -75,6 +75,7 @@ static mut PROCESS_USER_ROOT: u64 = 0;
 static mut PROCESS_ENTRY: u64 = 0;
 static mut PROCESS_NX: bool = false;
 static mut PROCESS_BASELINE_ALLOCATED: u64 = 0;
+static mut KERNEL_ROOT_PHYSICAL: u64 = 0;
 static PROCESS_RUNNING: AtomicBool = AtomicBool::new(false);
 static PROCESS_INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
@@ -99,6 +100,7 @@ pub fn prepare_init(image: &[u8], kernel_root: u64) -> bool {
         return false;
     };
     unsafe {
+        KERNEL_ROOT_PHYSICAL = kernel_root;
         PROCESS_OWNED_COUNT = 0;
         PROCESS_BASELINE_ALLOCATED = (&*ptr::addr_of!(super::PAGE_ALLOCATOR)).allocated_bytes();
         PROCESS_SEGMENT_COUNT = segments.len();
@@ -129,6 +131,12 @@ pub fn prepare_init(image: &[u8], kernel_root: u64) -> bool {
     window.remove();
     serial_line("AION: USER_ADDRESS_SPACE_READY");
     true
+}
+
+/// Load and run a boot-volume module ELF, returning when the process exits.
+pub fn run_image(image: &[u8]) -> bool {
+    let kernel_root = unsafe { KERNEL_ROOT_PHYSICAL };
+    kernel_root != 0 && prepare_init(image, kernel_root) && enter_init(kernel_root)
 }
 
 pub fn enter_init(kernel_root: u64) -> bool {

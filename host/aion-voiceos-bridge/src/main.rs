@@ -90,12 +90,18 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!(
-            "aion-voiceos-bridge --mock | --serial HOST:PORT\nMCP over newline-delimited JSON-RPC on stdin/stdout."
+            "aion-voiceos-bridge --mock | --serial HOST:PORT | --check [HOST:PORT]\nMCP over newline-delimited JSON-RPC on stdin/stdout."
         );
         return;
     }
     if args.iter().any(|arg| arg == "--mock") {
         run_mock();
+    } else if let Some(index) = args.iter().position(|arg| arg == "--check") {
+        let address = args
+            .get(index + 1)
+            .map(String::as_str)
+            .unwrap_or("127.0.0.1:7778");
+        process::exit(run_check(address));
     } else if let Some(index) = args.iter().position(|arg| arg == "--serial") {
         let Some(address) = args.get(index + 1) else {
             eprintln!("--serial requires HOST:PORT, for example 127.0.0.1:7778");
@@ -111,6 +117,92 @@ fn main() {
         );
         process::exit(2);
     }
+}
+
+/// One-shot COM2 link check: initialize, enumerate tools, and call system_status.
+fn run_check(target: &str) -> i32 {
+    use std::{io::BufRead, time::Duration};
+    let mut stream = match TcpStream::connect(target) {
+        Ok(stream) => stream,
+        Err(err) => {
+            println!("FAIL: cannot connect to AION at {target}: {err}");
+            println!("Is AION running with COM2 forwarded to port 7778?");
+            return 1;
+        }
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let Ok(clone) = stream.try_clone() else {
+        return 1;
+    };
+    let mut reader = io::BufReader::new(clone);
+    let requests = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"aion-bridge-check","version":"1"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"system_status","arguments":{}}}"#,
+    ];
+    for request in requests {
+        if writeln!(stream, "{request}")
+            .and_then(|_| stream.flush())
+            .is_err()
+        {
+            println!("FAIL: AION closed the connection");
+            return 1;
+        }
+        if request.contains("notifications/") {
+            continue;
+        }
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => {
+                    println!("FAIL: no reply from AION (timeout)");
+                    return 1;
+                }
+                Ok(_) if line.trim_start().starts_with('{') => break,
+                Ok(_) => continue,
+            }
+        }
+        match json::parse(line.trim()) {
+            Ok(Value::Object(fields)) => {
+                if let Some((_, Value::Object(result))) =
+                    fields.iter().find(|(key, _)| key == "result")
+                {
+                    if let Some((_, Value::Array(tools))) =
+                        result.iter().find(|(key, _)| key == "tools")
+                    {
+                        println!("OK: tools/list returned {} tools", tools.len());
+                    } else if let Some((_, info)) =
+                        result.iter().find(|(key, _)| key == "serverInfo")
+                    {
+                        println!("OK: initialize, server {}", json::stringify(info));
+                    } else if let Some((_, Value::Array(content))) =
+                        result.iter().find(|(key, _)| key == "content")
+                    {
+                        for item in content {
+                            if let Value::Object(fields) = item
+                                && let Some((_, Value::String(text))) =
+                                    fields.iter().find(|(key, _)| key == "text")
+                            {
+                                println!("OK: system_status: {text}");
+                            }
+                        }
+                    }
+                } else if let Some((_, error)) = fields.iter().find(|(key, _)| key == "error") {
+                    println!("FAIL: {}", json::stringify(error));
+                    return 1;
+                }
+            }
+            _ => {
+                println!("FAIL: invalid response: {}", line.trim());
+                return 1;
+            }
+        }
+    }
+    println!("AION link works. VoiceOS launch command:");
+    println!("  aion-voiceos-bridge --serial {target}");
+    0
 }
 
 fn run_mock() {
