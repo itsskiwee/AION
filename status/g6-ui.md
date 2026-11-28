@@ -8,6 +8,7 @@
 - Implemented Settings tabs for display color, sound, network, time, VoiceOS, system information and confirmed power actions.
 - Implemented Task Manager applications and performance views, Clock hands/digital time and About system summary.
 - Added snapshots for all apps and a separate Task Manager performance view.
+- Settings test chime uses `call_tool("speak")`; current `main` routes desktop calls through the shared agent tool registry.
 - Merged system apps and widget refinements into `main` as `9198890` after the rebased `cargo xtask check` passed.
 - Follow-up visual review clipped ListView cells to their columns and added a representative Task Manager applications snapshot.
 - Merged the final ListView spacing refinement into `main` as `899169b` after focused snapshot tests and `cargo xtask check` passed.
@@ -21,7 +22,6 @@
 ## Needs
 - G1: provide VoiceOS/COM2 bridge status through `Host::setting("voiceos.status")`; Settings reads this key but the current kernel host does not populate it.
 - G1: expose the current date (or a date string) through `SystemInfo`; Clock can currently show time but only displays “Date unavailable”.
-- G5: wire `desktop::tools::call_tool` to the shared tool registry; Settings calls `speak` for the test chime, but the current kernel stub returns “tools are not wired”.
 
 ## Snapshots
 - `build/ui-snapshots/widgets.png`
