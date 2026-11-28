@@ -406,6 +406,12 @@ impl App for Browser {
                     self.cursor = self.address.len();
                     return true;
                 }
+                if *x >= self.view_w - 12 && *y >= TOOLBAR_H && *y < self.view_h - STATUS_H {
+                    let track_h = (self.view_h - TOOLBAR_H - STATUS_H).max(1);
+                    self.scroll = ((*y - TOOLBAR_H) * self.max_scroll() / track_h)
+                        .clamp(0, self.max_scroll());
+                    return true;
+                }
                 if let Some(u) = self.link_at(*x - 4, *y - TOOLBAR_H) {
                     let full = resolve_url(&self.address, u);
                     self.navigate(&full, host, true);
@@ -490,21 +496,23 @@ fn resolve_url(base: &str, href: &str) -> String {
     if href.contains("://") || href.starts_with("about:") || href.starts_with("file://") {
         return href.into();
     }
+    let Some(scheme) = base.find("://") else {
+        return href.into();
+    };
+    let authority_end = base[scheme + 3..]
+        .find('/')
+        .map(|n| scheme + 3 + n)
+        .unwrap_or(base.len());
     if href.starts_with('/') {
-        if let Some(i) = base.find("://") {
-            let host_end = base[i + 3..]
-                .find('/')
-                .map(|n| i + 3 + n)
-                .unwrap_or(base.len());
-            return alloc::format!("{}{}", &base[..host_end], href);
-        }
+        return alloc::format!("{}{}", &base[..authority_end], href);
     }
-    if let Some(i) = base.rfind('/') {
-        alloc::format!("{}/{}", &base[..i], href)
-    } else {
-        href.into()
+    if authority_end == base.len() {
+        return alloc::format!("{}/{}", base, href);
     }
+    let dir_end = base.rfind('/').unwrap_or(authority_end - 1);
+    alloc::format!("{}/{}", &base[..dir_end], href)
 }
+
 fn home_html() -> &'static str {
     "<title>AION Browser</title><h1>AION Browser</h1><p>Welcome to the AION web.</p><p>Test sites:</p><ul><li><a href=\"http://example.com\">Example Domain</a></li><li><a href=\"http://info.cern.ch\">info.cern.ch</a></li><li><a href=\"http://neverssl.com\">NeverSSL</a></li><li><a href=\"about:help\">Help</a></li></ul>"
 }
@@ -599,6 +607,21 @@ mod tests {
             start.elapsed().as_millis() < 100,
             "took {:?}",
             start.elapsed()
+        );
+    }
+    #[test]
+    fn relative_links_resolve_from_bare_hosts_and_paths() {
+        assert_eq!(
+            resolve_url("http://example.com", "next"),
+            "http://example.com/next"
+        );
+        assert_eq!(
+            resolve_url("http://example.com/a/page", "next"),
+            "http://example.com/a/next"
+        );
+        assert_eq!(
+            resolve_url("http://example.com/a/page", "/next"),
+            "http://example.com/next"
         );
     }
     #[test]
