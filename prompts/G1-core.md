@@ -17,6 +17,7 @@ engine) and **online** (cloud LLM). It must also be drivable by **VoiceOS**, a t
 assistant whose integrations are MCP servers. AION hosts an MCP server on its own TCP/IP stack.
 
 - Repo: `/home/itsskiweee/Projects/AION` (GitHub `itsskiwee/AION`). Base kernel: Aunivra (merged history; old design notes in `docs/aunivra/`).
+- **`TASKS.md` is the task board**: your tasks by ID, priority and acceptance. Work P0 → P1 → P2 and report by ID.
 - **Read `PLAN.md` fully before writing code.** It has the locked decisions, architecture, ownership table (§2),
   contracts (§3), waves (§5), git workflow (§6), status protocol (§7) and risks (§8).
 - The contract skeleton is on main: every crate exists. `crates/aion-hal/src/lib.rs` (Hal, Pci, NetDevice,

@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+mkdir -p .vm
+options=()
+if [[ -n ${ISO:-} ]]; then
+    iso=$(realpath -- "$ISO")
+    if [[ ! -f "$iso" ]]; then
+        printf 'ISO file does not exist: %s\n' "$iso" >&2
+        exit 1
+    fi
+    options+=(--mount "type=bind,source=$iso,target=/guest.iso,readonly")
+fi
+
+docker_options=(--rm --user "$(id -u):$(id -g)" --network none
+    --mount "type=bind,source=$PWD/.vm,target=/vm")
+
+if [[ ! -e .vm/disk.qcow2 ]]; then
+    docker run "${docker_options[@]}" --entrypoint qemu-img aion-qemu:local \
+        create -f qcow2 /vm/disk.qcow2 32G
+fi
+
+boot_options=()
+if [[ -n ${ISO:-} ]]; then
+    boot_options+=(-cdrom /guest.iso -boot once=d)
+fi
+
+exec docker run -it "${docker_options[@]}" "${options[@]}" --device /dev/kvm \
+    aion-qemu:local -machine q35,accel=kvm -cpu host -smp 2 -m 2048 \
+    -drive file=/vm/disk.qcow2,format=qcow2,if=virtio -nic none -nographic \
+    "${boot_options[@]}"

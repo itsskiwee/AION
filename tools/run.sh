@@ -45,7 +45,7 @@ else
     ((headless)) || { echo "No host QEMU: using Docker, headless only" >&2; display=(-display none); }
     ovmf=/usr/share/qemu/edk2-x86_64-code.fd esp_path=/esp
     dev=(); [[ $accel == kvm ]] && dev=(--device /dev/kvm)
-    qemu=(docker run --rm -i "${dev[@]}" --network none
+    qemu=(docker run --rm -i --user "$(id -u):$(id -g)" "${dev[@]}" --network none
           --mount "type=bind,source=$PWD/$esp,target=/esp" aion-qemu:local)
 fi
 

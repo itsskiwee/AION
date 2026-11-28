@@ -3,6 +3,12 @@
 Greek personification of eternity and cyclical time. Intelligence beyond generations.
 
 AION is an AI-first, voice-first x86-64 operating system written in Rust. It builds on the Aunivra kernel, whose history is merged into this repository.
+You speak, and AION acts. It works offline with on-device speech and intents, works online with a cloud LLM, and can be driven by
+[VoiceOS](https://www.voiceos.com) through an MCP server that AION hosts on its own TCP/IP stack.
+
+* **Run it:** Linux: `tools/run.sh` (host QEMU, or Docker after `make vm-setup`). Windows: see [docs/run-on-windows.md](docs/run-on-windows.md).
+* **Plan:** [PLAN.md](PLAN.md) (decisions, architecture, contracts). **Task board:** [TASKS.md](TASKS.md). **Agent briefs:** [prompts/](prompts/). **Live status:** [status/](status/).
+* **Report problems:** open an issue with the *Test report* template.
 
 ## Local VM
 

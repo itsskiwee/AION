@@ -6,7 +6,7 @@ from pathlib import Path
 
 BASE = 0x00400000
 PAGE = 0x1000
-MESSAGE = b"AUNIVRA: USER_HELLO\n"
+MESSAGE = b"AION: USER_HELLO\n"
 
 
 def build(fault: bool = False, kernel_read: bool = False, code_write: bool = False,
