@@ -421,7 +421,7 @@ fn run(args: Vec<String>, testing: bool) -> Result<(), String> {
     if status.is_none() {
         let _ = child.kill();
         if docker {
-            let _ = Command::new("docker").args(["stop", &docker_name]).status();
+            stop_docker(&docker_name);
         }
     }
     let exit_status = status.or_else(|| child.wait().ok());
@@ -508,11 +508,19 @@ fn execute_logged(
             let _ = child.kill();
             let _ = child.wait();
             if docker {
-                let _ = Command::new("docker").args(["stop", docker_name]).status();
+                stop_docker(docker_name);
             }
             return Ok(());
         }
     }
+}
+
+fn stop_docker(name: &str) {
+    let _ = Command::new("docker")
+        .args(["stop", name])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 fn command_output(program: &str, args: &[&str]) -> Option<String> {
