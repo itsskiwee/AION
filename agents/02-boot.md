@@ -11,7 +11,9 @@ Note: `Makefile` and `tools/vm/` came from an earlier agent (Docker QEMU with KV
 2. `xtask check` = fmt + clippy + `cargo test` of every lib crate on the host + kernel/loader release build.
 3. `xtask test`: boot headless, assert `AION: KERNEL_ENTRY` and service-ready markers, exit via isa-debug-exit.
 4. Boot modules (PLAN.md §3): loader loads all of `\AION\MOD\*` and passes them in `BootInfo`; bump the protocol version.
-5. GOP: prefer 1920×1080 (then 1600×900, 1280×720), not 1024×768. Tell A9.
+5. **GitHub Actions + laptop runs (priority; see PLAN.md §9):** CI runs `xtask check` and uploads `aion.img` on every push.
+   Write `docs/run-on-laptop.md` with copy-paste QEMU commands for Windows (WHPX) and macOS (HVF/TCG), forwarding port 7777.
+6. GOP: prefer 1920×1080 (then 1600×900, 1280×720), not 1024×768. Tell A9.
 
 ## Wave 2
 QEMU profiles in xtask: `--net` (`-device virtio-net-pci,netdev=n -netdev user,id=n,hostfwd=tcp::7777-:7777`),
@@ -20,5 +22,4 @@ QEMU profiles in xtask: `--net` (`-device virtio-net-pci,netdev=n -netdev user,i
 (`git show 239697f:scripts/check-boot.py` for reference).
 
 ## Wave 3–4
-GPT USB image with an ESP (`xtask image` → `build/aion.img`, `dd`-able); try booting a real 2015+ PC; GitHub Actions CI running
-`xtask check`; boot-time measurement (loader start → orb visible).
+`xtask image` must exist by end of Wave 1 for CI (GPT + ESP `build/aion.img`, `dd`-able). Wave 3–4: try booting a real 2015+ PC; boot-time measurement (loader start → orb visible).

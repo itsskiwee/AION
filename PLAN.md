@@ -298,7 +298,26 @@ when priorities shift.
 | HDA mic in QEMU (PipeWire) is flaky | `-audiodev pipewire` or `pa`; worst case, feed WAV files through a debug boot module. |
 | Real hardware lacks PS/2 input (USB only) | Voice plus VoiceOS keep working; xHCI is post-sprint. |
 
-## 9. Host setup (owner, once)
+## 9. Test loop: dev box → GitHub → laptop
+
+Development happens on the Linux box (`/home/itsskiweee/Projects/AION`). The owner pushes `main` to
+`github.com/itsskiwee/AION` and tests on their main laptop, which also runs VoiceOS. So:
+
+* **main must always boot.** Merge only after `cargo xtask check` and `cargo xtask test` pass.
+  A red main wastes a laptop test cycle.
+* **CI builds the image** (A2, Wave 1, moved up from Wave 3): GitHub Actions runs `xtask check`
+  and uploads `aion.img` (GPT + ESP, bootable in QEMU and from USB) as an artifact on every
+  push to main. The laptop never needs Rust.
+* **Laptop run commands** live in `docs/run-on-laptop.md` (A2): QEMU on Windows (WHPX) or
+  macOS (HVF on Intel; TCG on Apple Silicon is slow, so prefer running AION on the Linux
+  box and pointing VoiceOS at it over the LAN), with `hostfwd=tcp::7777-:7777` so VoiceOS
+  reaches `http://localhost:7777/mcp`.
+* **Secrets never go to GitHub.** The API key and VoiceOS token live in `build/modules/SECRETS`
+  (gitignored) and are injected locally, never in CI.
+* Agents don't push. The owner pushes; the main agent tells the owner when main is worth
+  pushing (after each wave gate).
+
+## 10. Host setup (owner, once)
 
 ```
 sudo pacman -S --needed qemu-full edk2-ovmf   # host QEMU with PipeWire audio + OVMF
