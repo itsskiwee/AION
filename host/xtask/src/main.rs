@@ -1,6 +1,6 @@
 use std::{
     env, fs,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
     sync::mpsc,
@@ -84,6 +84,7 @@ fn build_for_test(test_boot: bool) -> Result<(), String> {
         UEFI_TARGET,
     ])?;
     let root = root()?;
+    create_data_image(&root)?;
     let esp = root.join("build/esp");
     if esp.exists() {
         fs::remove_dir_all(&esp).map_err(|e| format!("cleaning ESP: {e}"))?;
@@ -111,6 +112,102 @@ fn build_for_test(test_boot: bool) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Create a small, empty FAT32 volume for the writable `/DATA` disk.
+/// The formatter writes the MBR, BPB, FSInfo, backup boot sector and FATs.
+fn create_data_image(root: &Path) -> Result<(), String> {
+    const SECTOR: u64 = 512;
+    const DISK_SECTORS: u32 = 131_072; // 64 MiB
+    const PARTITION_LBA: u32 = 2_048; // 1 MiB alignment
+    const PARTITION_SECTORS: u32 = DISK_SECTORS - PARTITION_LBA;
+    const RESERVED: u32 = 32;
+    const FAT_SECTORS: u32 = 1_024;
+    const FAT_COUNT: u32 = 2;
+    const ROOT_CLUSTER: u32 = 2;
+    let image_path = root.join("build/data.img");
+    fs::create_dir_all(image_path.parent().ok_or("data image has no parent")?)
+        .map_err(|e| format!("creating build directory: {e}"))?;
+    if image_path
+        .metadata()
+        .is_ok_and(|metadata| metadata.len() == u64::from(DISK_SECTORS) * SECTOR)
+    {
+        return Ok(());
+    }
+    let mut image = fs::File::create(&image_path)
+        .map_err(|e| format!("creating {}: {e}", image_path.display()))?;
+    image
+        .set_len(u64::from(DISK_SECTORS) * SECTOR)
+        .map_err(|e| format!("sizing data image: {e}"))?;
+
+    let mut mbr = [0u8; 512];
+    let partition = 446;
+    mbr[partition + 4] = 0x0c; // FAT32 LBA
+    mbr[partition + 8..partition + 12].copy_from_slice(&PARTITION_LBA.to_le_bytes());
+    mbr[partition + 12..partition + 16].copy_from_slice(&PARTITION_SECTORS.to_le_bytes());
+    mbr[510..512].copy_from_slice(&[0x55, 0xaa]);
+    write_sector(&mut image, 0, &mbr)?;
+
+    let cluster_count = PARTITION_SECTORS - RESERVED - FAT_COUNT * FAT_SECTORS;
+    let mut boot = [0u8; 512];
+    boot[0..3].copy_from_slice(&[0xeb, 0x58, 0x90]);
+    boot[3..11].copy_from_slice(b"AIONFAT ");
+    boot[11..13].copy_from_slice(&512u16.to_le_bytes());
+    boot[13] = 1;
+    boot[14..16].copy_from_slice(&(RESERVED as u16).to_le_bytes());
+    boot[16] = FAT_COUNT as u8;
+    boot[21] = 0xf8;
+    boot[24..26].copy_from_slice(&63u16.to_le_bytes());
+    boot[26..28].copy_from_slice(&255u16.to_le_bytes());
+    boot[28..32].copy_from_slice(&PARTITION_LBA.to_le_bytes());
+    boot[32..36].copy_from_slice(&PARTITION_SECTORS.to_le_bytes());
+    boot[36..40].copy_from_slice(&FAT_SECTORS.to_le_bytes());
+    boot[40..42].copy_from_slice(&0u16.to_le_bytes());
+    boot[42..44].copy_from_slice(&0u16.to_le_bytes());
+    boot[44..48].copy_from_slice(&ROOT_CLUSTER.to_le_bytes());
+    boot[48..50].copy_from_slice(&1u16.to_le_bytes());
+    boot[50..52].copy_from_slice(&6u16.to_le_bytes());
+    boot[64] = 0x80;
+    boot[66] = 0x29;
+    boot[67..71].copy_from_slice(&0x41494f4eu32.to_le_bytes());
+    boot[71..82].copy_from_slice(b"AION DATA  ");
+    boot[82..90].copy_from_slice(b"FAT32   ");
+    boot[510..512].copy_from_slice(&[0x55, 0xaa]);
+    write_sector(&mut image, u64::from(PARTITION_LBA), &boot)?;
+    write_sector(&mut image, u64::from(PARTITION_LBA + 6), &boot)?;
+
+    let mut fsinfo = [0u8; 512];
+    fsinfo[0..4].copy_from_slice(&0x4161_5252u32.to_le_bytes());
+    fsinfo[484..488].copy_from_slice(&0x6141_7272u32.to_le_bytes());
+    fsinfo[488..492].copy_from_slice(&cluster_count.saturating_sub(1).to_le_bytes());
+    fsinfo[492..496].copy_from_slice(&3u32.to_le_bytes());
+    fsinfo[508..512].copy_from_slice(&0xaa55_0000u32.to_le_bytes());
+    write_sector(&mut image, u64::from(PARTITION_LBA + 1), &fsinfo)?;
+    write_sector(&mut image, u64::from(PARTITION_LBA + 7), &fsinfo)?;
+
+    let fat_start = u64::from(PARTITION_LBA + RESERVED);
+    for copy in 0..FAT_COUNT {
+        let mut first = [0u8; 512];
+        first[0..4].copy_from_slice(&0x0fff_fff8u32.to_le_bytes());
+        first[4..8].copy_from_slice(&0x0fff_ffffu32.to_le_bytes());
+        first[8..12].copy_from_slice(&0x0fff_ffffu32.to_le_bytes());
+        write_sector(
+            &mut image,
+            fat_start + u64::from(copy * FAT_SECTORS),
+            &first,
+        )?;
+    }
+    image
+        .flush()
+        .map_err(|e| format!("flushing data image: {e}"))?;
+    Ok(())
+}
+
+fn write_sector(image: &mut fs::File, sector: u64, bytes: &[u8; 512]) -> Result<(), String> {
+    image
+        .seek(SeekFrom::Start(sector * 512))
+        .and_then(|_| image.write_all(bytes))
+        .map_err(|e| format!("writing FAT32 sector {sector}: {e}"))
 }
 
 fn copy(from: PathBuf, to: PathBuf) -> Result<(), String> {
@@ -299,8 +396,8 @@ fn run(args: Vec<String>, testing: bool) -> Result<(), String> {
             "/work",
             "--mount",
             &format!(
-                "type=bind,source={},target=/work/build/esp",
-                root.join("build/esp").display()
+                "type=bind,source={},target=/work/build",
+                root.join("build").display()
             ),
         ]);
         if accel == "kvm" {
@@ -332,11 +429,17 @@ fn run(args: Vec<String>, testing: bool) -> Result<(), String> {
         &o.memory,
         "-no-reboot",
         "-device",
-        "VGA,xres=1920,yres=1080",
+        "VGA,vgamem_mb=32,xres=1920,yres=1080",
         "-drive",
         &format!("if=pflash,format=raw,readonly=on,file={ovmf}"),
         "-drive",
         &format!("format=raw,file={esp}"),
+        "-drive",
+        "file=build/data.img,if=none,id=data,format=raw",
+        "-device",
+        "virtio-blk-pci,drive=data",
+        "-device",
+        "virtio-tablet-pci",
         "-serial",
         "stdio",
         "-device",

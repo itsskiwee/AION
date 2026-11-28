@@ -35,19 +35,24 @@ G1 Round 4 follow-up: G1's loader boot now logs `GOP_READY 1920x1080 format=Bgrx
 ## Round 5 G2 (2026-11-28)
 
 Done:
-- Boot-volume `desktop::fs::{list_dir,read_file}` uses `crate::boot_files::Volume` and validates absolute ASCII 8.3 paths. Files and Text Editor app implementations plus `files.png`/`editor.png` snapshots are in progress.
-- xtask writes an empty 64 MiB MBR-partitioned FAT32 image at `build/data.img`, attaches it as virtio-blk, and adds the requested 32 MiB VGA memory and virtio tablet devices.
+- Boot-volume `desktop::fs::{list_dir,read_file}` uses `crate::boot_files::Volume` and validates absolute ASCII 8.3 paths.
+- FAT32 8.3 list/read/write/overwrite/mkdir logic is implemented in the host-tested `aion-apps-files::fat32` module. `desktop/fs.rs` routes `/DATA` to the modern polled virtio-blk driver in `crates/kernel/src/virtio_blk.rs` and exports `fs::init()` for desktop startup.
+- xtask writes (and preserves) an empty 64 MiB MBR-partitioned FAT32 image at `build/data.img`, attaches it as virtio-blk, and adds the requested 32 MiB VGA memory and virtio tablet devices.
 - Windows run guide documents the data image and file-save/reboot checklist.
+- Files and Text Editor apps, path navigation, keyboard editing, 1 MiB bounds, and `files.png`/`editor.png` snapshots are implemented.
+- `cargo test -p aion-apps-files` passes 6 tests, including in-memory FAT32 create/read/overwrite, app open/save prompts, double-click editor handoff, and both PNG snapshots.
+- `cargo xtask test --accel tcg --headless --timeout 60 --no-audio --nic none` passes all active boot markers and isa-debug-exit. QEMU enumerates the attached virtio block device (`1af4:1001`).
+- `cargo xtask build` creates `build/data.img` as a 64 MiB MBR image; repeated builds preserve a correctly sized image.
 
 Doing:
-- Files app, editor behavior, writable virtio/FAT32 implementation.
+- G1 desktop service integration; runtime virtio/FAT32 write and reboot-persistence smoke test awaits the app service.
 
 Next:
-- Add the modern virtio-blk driver and writable FAT32 support, then connect `/DATA` through `desktop/fs.rs`.
-- Finish editor interaction details and review snapshots.
+- Run Files → `/DATA` → edit/save → reboot/persistence on QEMU after G1's desktop service can open apps.
+- Review any integration fixes and update the snapshots if the UI changes.
 
 Needs:
 - G1: wire the new desktop app registry and `KernelHost` into the running desktop service so Files and Text Editor can be opened; `desktop/mod.rs` and service integration are G1-owned.
-- G1: expose an init hook after PCI enumeration for G2's virtio-blk initialization, or call `virtio_blk::init()` from the kernel boot path when adding it.
+- G1: call `desktop::fs::init()` during desktop startup to initialize and mount `/DATA` and log `AION: DISK_READY sectors=...` before Files is opened.
 
 Snapshots: `build/ui-snapshots/files.png`, `build/ui-snapshots/editor.png`.

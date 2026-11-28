@@ -21,7 +21,9 @@ cargo xtask run --nic e1000 --no-audio --memory 4G
 # tools/run-windows.ps1 is a PowerShell wrapper for cargo xtask run
 powershell -ExecutionPolicy Bypass -File tools\run-windows.ps1
 ```
-A QEMU window opens with AION's screen. The PowerShell console shows the serial log (also saved to
+A QEMU window opens with AION's screen. `cargo xtask run` and `cargo xtask test` create `build/data.img`, a 64 MiB
+FAT32 disk attached as a virtio block device; files saved under `/DATA` are kept in that image across reboots. The
+PowerShell console shows the serial log (also saved to
 `build\serial.log`). Close the QEMU window to stop it. `--accel` accepts `whpx`, `kvm`, or `tcg`; on Windows WHPX
 requires **Windows Hypervisor Platform** in Windows Features and a reboot. WHPX can conflict with other hypervisors;
 if startup fails, use `--accel tcg`. QEMU is found on PATH or in `C:\Program Files\qemu`; set `AION_QEMU` or
@@ -51,6 +53,9 @@ Expected on `main` (validated on Linux/KVM at 13:40; Windows still to confirm):
 | 9 | VoiceOS link | `host\target\release\aion-voiceos-bridge.exe --check 127.0.0.1:7778` prints three `OK:` lines |
 | 10 | VoiceOS | "Ask AION for its status" / "Take a note on AION: buy milk" / "Open notes on AION" in VoiceOS appear in AION's activity log, and the Notes app shows the note |
 | 11 | Accel | Note whether WHPX worked or you needed `--accel tcg` |
+| 12 | Files | Open Files and browse the boot volume and `/DATA` |
+| 13 | Editor save | Create or open a text file under `/DATA`, edit it, and save with Ctrl+S |
+| 14 | Persistence | Reboot AION, reopen the file from `/DATA`, and confirm its saved contents remain |
 
 ## Reporting an issue
 Open https://github.com/itsskiwee/AION/issues/new?template=test-report.md and include: the check number, what you saw,
